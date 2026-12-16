@@ -6,6 +6,8 @@
   → tools\\voice に自分を置き、デスクトップに起動の印を作って、窓を開く。次からは印を押すだけ。
 
 話す: 文字を入れたい所を押しておき、「話す」を押して話し、もう一度押す。数秒で文字が入る（送信はしない）。
+F8:   「話す」を押すのと同じ。デスクトップの印「VoiceOn 話す」に、Windows の標準のショートカットキーとして付けてある
+      （キーを替える・やめる時は、その印を右クリック → プロパティ → ショートカット キー）。
 会議: 「会議」を押して始め、もう一度押して終える。裏で文字にして meetings に置き、録音は消す。
 
 この道具は通信しない。キー操作を見張らない。文字を入れる時だけ、Ctrl+V を1回代わりに押す。
@@ -716,6 +718,9 @@ def save_new(path, text):
 
 WINDOWS = os.name == "nt"
 TITLE = "VoiceOn mini"
+TALK_LINK, TALK_KEY = "VoiceOn 話す", 0x77       # 0x77 = F8
+PUSH_GAP_SEC = 1.0                               # これより短い間に続けて来た F8 の合図は、押しっぱなしとみなす
+PUSH_OLD_SEC = 2.0                               # これより前の合図では話し始めない（窓が固まっていた間に押した分で、勝手に録らない）
 THIS = os.path.abspath(__file__)
 CHUNK_SEC = 300                 # 録音のファイル1つの長さ
 MAX_MEETING_SEC = 3 * 3600      # 押し忘れの時に、自動で止める
@@ -751,6 +756,7 @@ class Place:
         self.log = os.path.join(base, "voice_tool.log")
         self.lock = os.path.join(base, "work", "window.lock")
         self.show = os.path.join(base, "work", "window.show")
+        self.push = os.path.join(base, "work", "talk.push")
         self.python = os.path.join(base, ".venv", "Scripts" if WINDOWS else "bin", "python.exe" if WINDOWS else "python")
 
 
@@ -1252,7 +1258,7 @@ class Desk:
         u, k = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
         self.u, self.k = u, k
         hs = ctypes.c_void_p
-        for f, res, args in ((u.GetForegroundWindow, hs, []), (u.SetForegroundWindow, wt.BOOL, [hs]), (u.GetAncestor, hs, [hs, wt.UINT]),
+        for f, res, args in ((u.GetForegroundWindow, hs, []), (u.SetForegroundWindow, wt.BOOL, [hs]), (u.ShowWindow, wt.BOOL, [hs, ctypes.c_int]), (u.GetAncestor, hs, [hs, wt.UINT]),
                              (u.GetWindowTextW, ctypes.c_int, [hs, wt.LPWSTR, ctypes.c_int]),
                              (u.GetClassNameW, ctypes.c_int, [hs, wt.LPWSTR, ctypes.c_int]),
                              (u.GetWindowLongPtrW, ctypes.c_ssize_t, [hs, ctypes.c_int]),
@@ -1299,6 +1305,12 @@ class Desk:
         if self.ok and h:
             self.u.SetForegroundWindow(h)
             time.sleep(0.15)
+
+    def unfold(self, h):
+        """しまってある窓を出す。前のアプリからカーソルは奪わない。"""
+        if self.ok:
+            self.u.ShowWindow(h, 4)                                 # SW_SHOWNOACTIVATE
+        return self.ok
 
     def never_active(self, widget_id):
         """窓を押しても、前のアプリからカーソルを奪わないようにする。窓の番号を返す。"""
@@ -1354,7 +1366,8 @@ def put_text(desk, text, target, ours):
     """文をコピーし、前面の窓が target のままなら貼る。戻り値: pasted / copied / failed"""
     if not desk.copy(text):
         return "failed"
-    if target and desk.front() == ours:         # 窓を押した時に、この道具が前に来てしまった場合は元の窓へ戻す
+    front = desk.front()
+    if target and (front == ours or not desk.can_take(front)):      # この道具やタスクバーが前に来てしまった場合は、元の窓へ戻す
         desk.bring(target)
     if not target or desk.front() != target or not desk.can_take(target):
         return "copied"
@@ -1379,7 +1392,8 @@ class App:
         self.talk_state, self.talk_begin, self.talk_falls = "loading", 0.0, 0
         self.work_falls, self.work_again, self.work_note = 0, False, ""
         self.meeting = None
-        self.target = self.last_other = 0
+        self.target = self.last_other = self.last_take = 0
+        self.pushed = -9.0
         self.closing, self.hold, self.keep_note = False, 0.0, ""
         self.build()
         if recover(place):
@@ -1487,8 +1501,31 @@ class App:
         elif self.talk_state == "recording":
             self.stop_talk()
 
-    def stop_talk(self):
-        self.target = self.pick_target()
+    def look_push(self):
+        """F8 の合図があれば、消してから動く。消せない時は動かない（消せるまで何度も始まるのを防ぐ）。"""
+        try:
+            age = time.time() - os.path.getmtime(self.place.push)
+            os.remove(self.place.push)
+        except OSError:                             # ふだんは「合図が無い」。消せない時も、ほかの仕事は止めない
+            return
+        self.push_talk(age)
+
+    def push_talk(self, age=0.0):
+        """F8 の印から来た合図。「話す」を押したのと同じにする。押しっぱなしで続けて来た分は1回と数える。"""
+        now = time.monotonic()
+        before, self.pushed = self.pushed, now
+        if now - before < PUSH_GAP_SEC:
+            return
+        if self.talk_state == "recording":
+            h = self.pick_target()                  # 印を動かした一瞬だけ、前の窓が外れて見えることがある
+            self.stop_talk(h if self.desk.can_take(h) else self.last_take)
+        elif age < PUSH_OLD_SEC:
+            if self.root.state() == "iconic" and not self.desk.unfold(self.ours):
+                self.root.deiconify()               # しまってあっても、録っているのが見えるようにする
+            self.press_talk()
+
+    def stop_talk(self, target=None):
+        self.target = self.pick_target() if target is None else target
         self.talk_state = "working"
         self.talk_btn.config(state="disabled", text="…")
         self.say("文字にしています…")
@@ -1693,10 +1730,13 @@ class App:
             os.remove(self.place.show)
             self.root.deiconify()
             self.root.lift()
+        self.look_push()
         self.ours = self.desk.never_active(self.root.winfo_id())    # 窓が作り直されても効くように、毎回確かめる
         h = self.desk.front()
         if h and h != self.ours:
             self.last_other = h
+            if self.desk.can_take(h):
+                self.last_take = h
         target = self.target if self.talk_state == "working" else self.pick_target()
         name = self.desk.name(target) if self.desk.can_take(target) else ""
         self.where.config(text="入れる先: " + (short(name, 40) or "（なし。コピーだけします）"))
@@ -1770,8 +1810,11 @@ def window_main(place):
         if lock is None:                                # もう開いている。前に出てもらって終わる
             open(place.show, "w").close()
             return 0
-        if os.path.exists(place.show):
-            os.remove(place.show)
+        for old in (place.show, place.push):            # 前に閉じる直前の合図が残っていても、使わない
+            try:
+                os.remove(old)
+            except OSError:                             # 無い時と、消せない時。消せなくても窓は開く（古い合図では話し始めない）
+                pass
         if WINDOWS:
             try:
                 import ctypes
@@ -1790,6 +1833,16 @@ def window_main(place):
     finally:
         if lock:
             lock.close()
+
+
+def push_main(place):
+    """F8 の印から動く。開いている窓に「話す」の合図を置いて、すぐ終わる。窓が無ければ開く（その回は話し始めない）。"""
+    lock = only_one(place)
+    if lock is None:
+        open(place.push, "w").close()
+        return 0
+    lock.close()
+    return window_main(place)
 
 
 def alert(text):
@@ -1813,8 +1866,8 @@ def desktop_folder():
     return out.value
 
 
-def make_shortcut(path, target, args, folder):
-    """Windows の標準の仕組み（IShellLink）で起動の印を作る。"""
+def make_shortcut(path, target, args, folder, note, key=0):
+    """Windows の標準の仕組み（IShellLink）で起動の印を作る。key は印に付けるショートカットキー（F8 = 0x77）。"""
     import ctypes
     import uuid
     ole = ctypes.OleDLL("ole32")
@@ -1836,12 +1889,16 @@ def make_shortcut(path, target, args, folder):
     call(link, 20, [ws], target)                                    # SetPath
     call(link, 11, [ws], args)                                      # SetArguments
     call(link, 9, [ws], folder)                                     # SetWorkingDirectory
-    call(link, 7, [ws], TITLE)                                      # SetDescription
+    call(link, 7, [ws], note)                                       # SetDescription
+    if key:
+        call(link, 13, [ctypes.c_ushort], key)                      # SetHotkey
+        call(link, 15, [ctypes.c_int], 7)                           # SetShowCmd（前に出さない）
     iid = guid("{0000010b-0000-0000-C000-000000000046}")            # IPersistFile
     call(link, 0, [vp, ctypes.POINTER(vp)], ctypes.byref(iid), ctypes.byref(file))
     call(file, 6, [ws, ctypes.c_int], path, 1)                      # Save
     call(file, 2, [])
     call(link, 2, [])
+    ctypes.windll.shell32.SHChangeNotify(0x2, 0x5, ws(path), None)  # 新しい印を、Windows にすぐ気づかせる
 
 
 def put_self(place):
@@ -1909,16 +1966,17 @@ def setup_main(root):
         return 0
     silent = os.path.join(os.path.dirname(place.python), "pythonw.exe")
     runner = silent if os.path.exists(silent) else place.python
-    try:
-        link = os.path.join(desktop_folder(), TITLE + ".lnk")
-        if os.path.exists(link):
-            print("○ 前からある印を使います: " + link)
-        else:
-            make_shortcut(link, runner, '"%s"' % tool, place.base)
-            print("○ デスクトップに印を作りました: " + link)
-    except Exception as e:
-        print("× デスクトップの印は作れませんでした（%s）" % error_text(e))
-        print('  窓を開く時は、ターミナルで  & "%s" "%s"' % (runner, tool))
+    for name, more, key, note in ((TITLE, "", 0, TITLE), (TALK_LINK, " --push", TALK_KEY, "F8 で話し始め、もう一度 F8 で終わる")):
+        try:
+            link = os.path.join(desktop_folder(), name + ".lnk")
+            if os.path.exists(link):
+                print("○ 前からある印を使います: " + link)
+            else:
+                make_shortcut(link, runner, '"%s"%s' % (tool, more), place.base, note, key)
+                print("○ デスクトップに印を作りました: " + link + ("（F8 でも動く）" if key else ""))
+        except Exception as e:
+            print("× デスクトップの印は作れませんでした（%s）" % error_text(e))
+            print('  ターミナルで動かす時は  & "%s" "%s"%s' % (runner, tool, more))
     print(open_window(runner, tool, place.base))
     return 0
 
@@ -1932,6 +1990,7 @@ def main():
     ap = argparse.ArgumentParser(description="声を文字にする小さな窓")
     ap.add_argument("--file", metavar="音.wav", help="音のファイルを1つ文字にして出す")
     ap.add_argument("--talk", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--push", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--work", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--record", choices=("me", "them"), help=argparse.SUPPRESS)
     ap.add_argument("--folder", help=argparse.SUPPRESS)
@@ -1942,6 +2001,8 @@ def main():
     place = Place(here)
     if a.file:
         return file_main(place, os.path.abspath(a.file))
+    if a.push:
+        return push_main(place)
     if a.talk:
         return talk_main(place)
     if a.work:
@@ -1959,4 +2020,4 @@ if __name__ == "__main__":
         if stream:
             stream.flush()
     os._exit(code or 0)         # 音の部品が閉じる所で固まっても、ここで終わる
-# sha256: 5ab5b1b14fa94d783e0363cb0d999539fa30d2608b431478759e9bf6efc5d34d
+# sha256: 0e82fe0d9f8a7146052896c3a981f14c4e69db8984d477dbe4e6d4d12efcbdcb
