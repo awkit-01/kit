@@ -6,6 +6,8 @@
   → tools\\voice に自分を置き、デスクトップに起動の印を作って、窓を開く。次からは印を押すだけ。
 
 話す: 文字を入れたい所を押しておき、「話す」を押して話し、もう一度押す。数秒で文字が入る（送信はしない）。
+      話している間は、途中の文字が窓に出る（見るだけ。入るのは、止めた後にもう一度全体を文字にした物）。
+      重い時は tools\\voice\\settings.json に {"live": false} と書くと、途中の文字を出さない。
 F8:   「話す」を押すのと同じ。デスクトップの印「VoiceOn 話す」に、Windows の標準のショートカットキーとして付けてある
       （キーを替える・やめる時は、その印を右クリック → プロパティ → ショートカット キー）。
 会議: 「会議」を押して始め、もう一度押して終える。裏で文字にして meetings に置き、録音は消す。
@@ -29,7 +31,8 @@ import unicodedata
 
 # 使う認識モデル（small / turbo / reazon）。試しの結果を見て、ここを1か所直せば変わる。
 # 直さずに試す時は tools\voice\settings.json に {"talk": "small", "meet": "turbo"} のように書く。
-DEFAULTS = {"talk": "reazon", "meet": "reazon", "threads": 0}     # threads 0 = 試しで速かった数を使う
+DEFAULTS = {"talk": "reazon", "meet": "reazon", "threads": 0,     # threads 0 = 試しで速かった数を使う
+            "live": True, "live_sec": 1.5}                      # 話している間の途中の文字（出すか・何秒ごとか）
 
 
 # ==== 共通0 照合 ここから（2つのファイルで同じ中身） ====
@@ -725,6 +728,8 @@ THIS = os.path.abspath(__file__)
 CHUNK_SEC = 300                 # 録音のファイル1つの長さ
 MAX_MEETING_SEC = 3 * 3600      # 押し忘れの時に、自動で止める
 MAX_TALK_SEC = 300
+LIVE_LINES = 3                  # 途中の文字を出す行数（窓の大きさを変えないよう決めておく。あふれた分は末尾を見せる）
+LIVE_CLOSE_SEC = 1.0            # 声の終わりから、これだけ黙っていれば、その声は言い終えたとみなす（途中の文字で、もう読み直さない）
 LOST_SEC = 5                    # 声がこれだけあるのに文が1つも出ない時は、失敗とみなして音を残す
 QUIET_SEC = 20                  # 相手の音がこれだけ来なければ知らせる
 MODEL_FILES = {                 # 認識モデルの中で、いちばん大きいファイルとその大きさ
@@ -806,6 +811,10 @@ def settings(place):
     for k in ("talk", "meet"):
         if s[k] not in MODEL_FILES:
             s[k] = DEFAULTS[k]
+    if not isinstance(s["live"], bool):
+        s["live"] = DEFAULTS["live"]
+    if isinstance(s["live_sec"], bool) or not isinstance(s["live_sec"], (int, float)) or not 0.5 <= s["live_sec"] <= 10:
+        s["live_sec"] = DEFAULTS["live_sec"]
     if not s["threads"]:
         s["threads"] = (read_json(os.path.join(place.base, "check.json"), {}) or {}).get("threads") or min(8, max(1, (os.cpu_count() or 4) // 2))
     return s
@@ -1068,8 +1077,13 @@ def finish_meeting(place, folder, engine, tell=lambda d: None, read=read_pcm, tr
 
 # ---- 子のプロセス（録る係・話す係・文字にする係）。親とは1行ずつの JSON でやり取りする ----
 
+SEND_LOCK = threading.Lock()
+
+
 def send(data):
-    print(json.dumps(data, ensure_ascii=False), flush=True)
+    """1行ずつ送る。話す係では途中の文字の係も送るので、2つの行が混ざらないよう順番に書く。"""
+    with SEND_LOCK:
+        print(json.dumps(data, ensure_ascii=False), flush=True)
 
 
 def watch_input(on_line, on_end):
@@ -1164,8 +1178,86 @@ class MemoryTrack(TrackWriter):
         self.written += len(samples)
 
 
+class Live:
+    """話している間の途中の文字。every 秒ごとに録れた分を文字にして tell で送る。画面に出すだけで、どこにも残さない。
+
+    言い終えた声（後ろに LIVE_CLOSE_SEC 以上の間がある所）は1回だけ文字にして覚え、言っている途中の声だけを毎回読み直す。
+    1回が every より長くかかる時は、間の回を飛ばす（積み上げない）。stop は待たない。動いている回は、
+    次に認識モデルへ渡す前に気づいて捨てる（止めた後の文字起こしは、この係の終わりを待たずに始める）。
+    """
+
+    def __init__(self, engine, parts, every, tell, pairs=()):
+        self.engine, self.parts, self.every, self.tell, self.pairs = engine, parts, every, tell, pairs
+        self.cut = threading.Event()
+        self.done = 0           # ここまでの音（点の数）は、言い終えた声として文字にしてある
+        self.fixed = []         # 言い終えた声の文
+        self.shown = ""
+        self.rounds = 0         # 終えた回の数
+
+    def start(self):
+        threading.Thread(target=self.loop, daemon=True).start()
+        return self
+
+    def stop(self):
+        self.cut.set()
+
+    def loop(self):
+        due = time.monotonic() + self.every
+        try:
+            while not self.cut.wait(max(0.0, due - time.monotonic())):
+                began = time.monotonic()
+                text = self.round()
+                if text is None or self.cut.is_set():
+                    return
+                self.rounds += 1
+                if text != self.shown:
+                    self.shown = text
+                    self.tell(dict(event="live", text=text))
+                took = time.monotonic() - began
+                due = time.monotonic() + max(self.every - took, took)       # 追いつかない時は、間の回を飛ばし、かかった分だけ休む
+        except Exception:
+            traceback.print_exc()               # 途中の文字が出なくなるだけ。止めた後の文字起こしはいつもどおり
+
+    def read(self, x, a, b):
+        out = ""
+        for p, q in split_quiet(x, a, b):
+            if self.cut.is_set():
+                return None
+            out += "".join(t for _, _, t in self.engine.run(x[int(p * RATE):int(q * RATE)]))
+        return out
+
+    def round(self):
+        """いま見せる文。止められていたら None。"""
+        import numpy as np
+        parts = list(self.parts)                # 録る係が足していく。この時の写しだけを見る
+        x = np.concatenate(parts)[self.done:] if parts else np.zeros(0, np.int16)
+        texts, closed = [], 0.0
+        if len(x) >= MIN_AUDIO_SEC * RATE:
+            regions = speech_regions(lift_quiet(x), 300, 50) if voiced_sec(x) >= MIN_VOICED_SEC else []
+            x = lift_quiet(x)
+            end = len(x) / RATE
+            if not regions:                     # 声が無い。黙っている間に見る所が伸びないよう、末尾の1秒だけ次へ残す
+                closed = max(0.0, end - 1.0)
+            for a, b in regions:
+                text = self.read(x, a, b)
+                if text is None:
+                    return None
+                if b <= end - LIVE_CLOSE_SEC and not texts:
+                    self.fixed.append(text)
+                    closed = b
+                else:
+                    texts.append(text)
+        self.done += int(closed * RATE)
+        raw = ""
+        for t in self.fixed + texts:
+            if raw and t and raw[-1] not in "。、？！?!":
+                raw += "、"                     # 声の切れ目
+            raw += t
+        return apply_terms(punctuate(strip_fillers(tidy(raw))), self.pairs).rstrip("、")
+
+
 def talk_main(place):
-    """話す係。認識モデルを読み込んだまま待ち、start で録り、stop で文にして返す。"""
+    """話す係。認識モデルを読み込んだまま待ち、start で録り、stop で文にして返す。録っている間は、途中の文字も送る。"""
     import numpy as np
     import pyaudiowpatch
     s = settings(place)
@@ -1173,7 +1265,8 @@ def talk_main(place):
     engine = ready_engine(place, s["talk"], s["threads"])
     engine.run(np.zeros(RATE, np.int16))            # 1回目は遅いので、先にならしておく
     watch_input(orders.put, lambda: orders.put("quit"))
-    send(dict(event="ready", model=s["talk"]))
+    live_on = s["live"] and not engine.joins        # まとめて渡す部品（small・turbo）は、途中の回が終わるまで次の呼び出しを待たせるので出さない
+    send(dict(event="ready", model=s["talk"], live=live_on))
     while True:
         order = orders.get()
         if order == "quit":
@@ -1190,12 +1283,16 @@ def talk_main(place):
                 shown[0] = now
                 send(dict(event="level", level=round(track.level, 5)))
             return not orders.empty() or now - began > MAX_TALK_SEC
+        live = Live(engine, track.parts, s["live_sec"], send, read_terms(place)[1]).start() if live_on else None
         try:
             why = ""
             try:
                 record("me", track, stop, send, pyaudiowpatch)
             except DeviceChanged as e:              # 途中でマイクが替わった。そこまでの声は文字にする
                 why = str(e)
+            finally:
+                if live:
+                    live.stop()                     # 途中の回は待たない
             send(dict(event="working", full=time.monotonic() - began > MAX_TALK_SEC, why=why))
             begin = time.monotonic()
             samples = np.concatenate(track.parts) if track.parts else np.zeros(0, np.int16)
@@ -1431,6 +1528,11 @@ class App:
             self.bars[who] = (c, c.create_rectangle(0, 0, 0, 10, fill="#2e8b57", width=0))
         self.status = tk.Label(f, text="準備しています…", font=font, anchor="w", justify="left", wraplength=270)
         self.status.pack(fill="x", pady=(4, 0))
+        # 話している間の途中の文字。行数を決めておき（窓の大きさが跳ねない）、あふれた分は末尾を見せる。録っている間だけ出す
+        self.live = tk.Text(f, height=LIVE_LINES, width=1, wrap="char", font=(font[0], 9), fg="#333333", bg=f.cget("bg"),
+                            relief="flat", borderwidth=0, highlightthickness=0, takefocus=0, cursor="arrow", state="disabled")
+        self.live.bindtags((str(self.live), str(r), "all"))     # 押されても、文字を選んだり入力先を移したりしない
+        self.live_on = False                                    # 話す係が「出す」と言ってきたら出す（ready の合図）
         self.where = tk.Label(f, text="", font=(font[0], 9), fg="#555555", anchor="w", justify="left", wraplength=270)
         self.where.pack(fill="x")
         self.last = tk.Label(f, text="", font=(font[0], 9), fg="#1a4f8b", anchor="w", justify="left", wraplength=270)
@@ -1454,6 +1556,19 @@ class App:
 
     def say(self, text):
         self.status.config(text=text)
+
+    def show_live(self, text=""):
+        """途中の文字の欄。出す間は、録っていない時も空のまま出しておく（話し始め・止めた時にも窓の大きさを変えない）。"""
+        if not self.live_on:
+            self.live.pack_forget()
+            return
+        if not self.live.winfo_manager():
+            self.live.pack(fill="x", pady=(2, 0), before=self.where)
+        self.live.config(state="normal")
+        self.live.delete("1.0", "end")
+        self.live.insert("end", text)
+        self.live.config(state="disabled")
+        self.live.see("end")
 
     # 子のプロセス
     def spawn(self, tag, args, low=False):
@@ -1539,11 +1654,16 @@ class App:
     def talk_event(self, d):
         kind = d["event"]
         if kind == "ready":
+            self.live_on = bool(d.get("live"))
             self.talk_idle("使えます")
             self.talk_falls = 0
         elif kind == "open":
             self.talk_state, self.talk_begin = "recording", time.monotonic()
             self.talk_btn.config(text="終わる")
+            self.show_live("（話すと、ここに途中の文字が出ます）")
+        elif kind == "live":
+            if self.talk_state == "recording" and self.live_on:            # 止めた後に遅れて届いた分は出さない
+                self.show_live(d["text"])
         elif kind == "working" and self.talk_state == "recording":      # 長すぎる・マイクが替わった時は、自動で止まる
             self.target = 0
             self.talk_state = "working"
@@ -1561,6 +1681,7 @@ class App:
         elif kind == "error":
             self.talk_idle("できませんでした: " + d["why"])
         elif kind == "exit" and not self.closing:
+            self.show_live()
             self.talk_falls += 1
             if self.talk_falls >= 3:
                 self.talk_state = "dead"
@@ -1571,6 +1692,7 @@ class App:
                 self.say("「話す」をやり直しています…")
 
     def talk_idle(self, text):
+        self.show_live()
         self.talk_state = "idle"
         self.talk_btn.config(state="normal", text="話す")
         self.say(text)
@@ -1821,6 +1943,9 @@ def window_main(place):
                 ctypes.windll.shcore.SetProcessDpiAwareness(1)
             except Exception:
                 pass
+        if os.environ.get("VOICEON_NO_WINDOW") == "1":   # テストの時だけ効く。窓を作らない（画面に出さない・前に出ない）
+            write_log(place, "VOICEON_NO_WINDOW=1 なので、窓を開かずに終わります")
+            return 4
         App(place, tk).root.mainloop()
         return 0
     except Exception as e:
@@ -2020,4 +2145,4 @@ if __name__ == "__main__":
         if stream:
             stream.flush()
     os._exit(code or 0)         # 音の部品が閉じる所で固まっても、ここで終わる
-# sha256: 0e82fe0d9f8a7146052896c3a981f14c4e69db8984d477dbe4e6d4d12efcbdcb
+# sha256: 81a0a685874d0e2d1cdb38f92b595983fb2abe19ddaa29d15db665f26f5e84d0
