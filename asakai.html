@@ -1,0 +1,968 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>朝会ボード</title>
+<style>
+:root {
+  --ink: #1d2733; --sub: #5f6b78; --line: #e3e7ec; --edge: #c5ced8; --paper: #fff; --page: #f5f7f9; --today: #f0f6fc; --blue: #1b5aa6; --turn: #e3eefb;
+  --go: #cfe3f7; --god: #7fb2e5; --warn: #ffe7b0; --warnd: #f4b942; --warnink: #7a4b00; --stop: #f8c9c4; --stopd: #e0685d; --stopink: #a3231a; --done: #dfe4ea; --none: #94a0ad;
+  --name: 72px; --title: 196px; --side: 28px }
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0 }
+body { font: 15px/1.45 "Yu Gothic UI", "Meiryo UI", "Hiragino Sans", sans-serif; color: var(--ink); background: var(--paper) }
+button, select, input, textarea { font: inherit; color: inherit }
+button { background: none; border: 0; cursor: pointer; text-align: inherit }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 1px }
+[hidden] { display: none !important }
+
+/* 見出しの帯 */
+.top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px var(--side); position: sticky; top: 0; background: var(--paper); z-index: 5 }
+h1 { font-size: 19px }
+.top .date { color: var(--sub) }
+.top .turn { display: flex; align-items: center; gap: 4px; margin-left: 6px }
+.top .turn button { padding: 4px 10px; border-radius: 6px }
+#current { min-width: 92px; text-align: center; font-weight: 700; color: var(--blue) }
+#forward { background: var(--blue); color: var(--paper); font-weight: 700 }
+.top .menu { margin-left: auto; display: flex; flex-wrap: wrap; gap: 4px }
+.top .menu button { padding: 4px 10px; border-radius: 6px; color: var(--sub) }
+.top button:hover:not(#forward) { background: var(--page) }
+#leaks.on { color: var(--stopink); font-weight: 700 }
+#toolbar { display: contents }
+#toolbar .main { background: var(--ink); color: var(--paper); font-weight: 700 }
+#toolbar .main:hover { background: var(--ink) }
+#hint { padding: 7px var(--side); background: var(--today); font-size: 14px }
+#hint:empty { display: none }
+
+/* 矢印の表 */
+.chart { padding: 0 var(--side) }
+.days, .person { display: grid; grid-template-columns: var(--name) var(--title) repeat(5, minmax(0, 1fr)) minmax(0, 1.25fr) }
+.days { border-bottom: 2px solid var(--ink); position: sticky; top: var(--top, 46px); background: var(--paper); z-index: 4 }
+.days > * { padding: 5px 8px; font-weight: 700; border-left: 1px solid var(--line); min-width: 0 }
+.days > :nth-child(-n+2) { border: 0; padding-left: 0 }
+.days .today { background: var(--today); color: var(--blue) }
+.days small { font-weight: 400; font-size: 13px; color: var(--sub); margin-left: 5px }
+.days .today small { color: inherit }
+.days .stone { display: block; font-weight: 400; font-size: 13px; line-height: 1.3 }
+.days .stone::before { content: "◆ "; color: var(--blue) }
+.week { display: flex; align-items: center; gap: 2px }
+.week button { padding: 0 8px; border-radius: 5px; color: var(--sub); font-weight: 400 }
+.week button:hover { background: var(--page) }
+.person { border-bottom: 1px solid var(--edge); position: relative; scroll-margin: calc(var(--top, 46px) + 64px) 0 20px }
+.person .name { grid-column: 1; align-self: start; font-size: 16px; font-weight: 700; padding: 4px 0; overflow-wrap: anywhere; border-radius: 4px }
+.person .name:hover { color: var(--blue) }
+.person .title { grid-column: 2; padding: 5px 8px 5px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.person .title:hover { color: var(--blue); text-decoration: underline; text-underline-offset: 3px }
+.person .cell { border-left: 1px solid var(--line) }
+.person .cell.today { background: var(--today) }
+.person .none { grid-column: 2 / -1; padding: 5px 0; color: var(--sub) }
+.person.on { background: var(--turn); box-shadow: calc(-1 * var(--side)) 0 var(--turn), var(--side) 0 var(--turn) }
+.person.on .cell.today { background: none }
+.person.on .name { color: var(--blue) }
+.lane { grid-column: 3 / -1; position: relative; height: 32px; display: block; width: 100% }
+/* 根元が始めた日、先が期限。濃い所が進んだ分。角を落とした帯で「ここまで」を見せる */
+.arrow { position: absolute; top: 5px; height: 22px; min-width: 16px; --a: var(--go); --b: var(--god); background: linear-gradient(90deg, var(--b) var(--p), var(--a) var(--p));
+  clip-path: polygon(0 0, calc(100% - 11px) 0, 100% 50%, calc(100% - 11px) 100%, 0 100%) }
+.warn .arrow { --a: var(--warn); --b: var(--warnd) }
+.stop .arrow { --a: var(--stop); --b: var(--stopd) }
+.later .arrow { --a: #e9eef3; --b: #e9eef3 }
+.done .arrow { --a: var(--done); --b: var(--done) }
+.open .arrow { background: none; clip-path: none; border: 1.5px dashed var(--none); border-right: 0 }
+.open.warn .arrow { border-color: var(--warnd) }
+.open.stop .arrow { border-color: var(--stopd) }
+.word, .end { position: absolute; top: 5px; line-height: 22px; font-size: 13px; white-space: nowrap; pointer-events: none }
+.word { font-weight: 600; padding-left: 9px; overflow: hidden; text-overflow: ellipsis }
+.done .word, .later .word, .open .end, .end { color: var(--sub) }
+.end i { font-style: normal }
+.end.late { color: var(--stopink); font-weight: 700 }
+.lane:hover .arrow { filter: brightness(.95) }
+.key { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 8px 0 0; font-size: 13px; color: var(--sub) }
+.key i { display: inline-block; width: 22px; height: 10px; margin-right: 6px; vertical-align: 0 }
+
+/* 案件ごとのカード */
+.cards { background: var(--page); margin-top: 22px; padding: 18px var(--side) 30px; border-top: 1px solid var(--line) }
+.cards h2 { font-size: 17px; display: flex; align-items: baseline; gap: 12px }
+.cards h2 button { font-size: 14px; font-weight: 400; color: var(--blue); text-decoration: underline; text-underline-offset: 3px }
+.group { margin-top: 16px }
+.group > h3 { font-size: 16px; margin-bottom: 8px }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr)); gap: 10px; align-items: start }
+.card { background: var(--paper); border: 1px solid var(--line); border-top: 4px solid var(--god); border-radius: 4px; padding: 11px 14px 12px; min-width: 0; overflow-wrap: anywhere; scroll-margin-top: calc(var(--top, 46px) + 12px) }
+.card.warn { border-top-color: var(--warnd) }
+.card.stop { border-top-color: var(--stopd) }
+.card.later, .card.done { border-top-color: var(--edge) }
+.card.lit { box-shadow: 0 0 0 3px var(--blue) }
+.card header { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between }
+.card h4 { font-size: 16px; line-height: 1.35 }
+.card h4 em { font-style: normal; font-weight: 400; font-size: 13px; color: var(--blue); margin-left: 8px; white-space: nowrap }
+.card select.st { flex: none; border: 1px solid var(--edge); border-radius: 5px; background: var(--paper); padding: 2px 4px; font-weight: 700; font-size: 14px }
+.warn select.st { color: var(--warnink); background: var(--warn); border-color: var(--warnd) }
+.stop select.st { color: var(--stopink); background: var(--stop); border-color: var(--stopd) }
+.card .span { color: var(--sub); font-size: 14px; margin-top: 2px }
+.card .span b { color: var(--ink) }
+.card .span .late { color: var(--stopink) }
+.bar { height: 6px; background: var(--line); margin: 7px 0 2px; position: relative }
+.bar i { position: absolute; inset: 0 auto 0 0; background: var(--god) }
+.warn .bar i { background: var(--warnd) } .stop .bar i { background: var(--stopd) } .done .bar i { background: var(--none) }
+.card dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin-top: 8px }
+.card dt, .small { color: var(--sub); font-size: 13px; line-height: 1.65 }
+.steps { list-style: none; margin-top: 7px; font-size: 14px }
+.steps li::before { content: "□ "; color: var(--sub) }
+.steps .ok { color: var(--sub) }
+.steps .ok::before { content: "✓ "; color: var(--blue) }
+.log { list-style: none; margin-top: 8px; border-top: 1px solid var(--line); padding-top: 7px; font-size: 14px }
+.log li { display: grid; grid-template-columns: 44px 1fr; gap: 6px; padding: 1px 0 }
+.log time { color: var(--sub); font-size: 13px; line-height: 1.6 }
+.log .talk { color: var(--blue) }
+.log .ask b { color: var(--stopink) }
+.more { color: var(--sub); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; margin-top: 2px }
+.say { margin-top: 9px }
+.say textarea { width: 100%; height: 34px; min-height: 34px; resize: none; border: 1px solid var(--edge); border-radius: 5px; padding: 5px 9px; background: var(--paper); display: block }
+.say .act { display: none; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 7px; font-size: 14px }
+.say.open textarea { height: 62px; resize: vertical }
+.say.open .act { display: flex }
+.say .go { margin-left: auto }
+.btn { border: 1px solid var(--edge); border-radius: 5px; padding: 4px 14px; background: var(--paper) }
+.btn.go { background: var(--blue); border-color: var(--blue); color: var(--paper); font-weight: 700 }
+.btn:disabled { opacity: .45; cursor: default }
+.note { color: var(--stopink); font-size: 14px; font-weight: 600 }
+.note:not(:empty) { margin-top: 7px }
+select, input[type=text], input[type=date] { border: 1px solid var(--edge); border-radius: 5px; padding: 5px 8px; background: var(--paper) }
+/* 終わった案件 */
+table { width: 100%; border-collapse: collapse; margin-top: 8px; background: var(--paper) }
+td { padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top }
+td:nth-child(-n+2) { white-space: nowrap; width: 1% }
+td:last-child { width: 1%; white-space: nowrap }
+details { margin-top: 10px }
+summary { cursor: pointer; color: var(--sub) }
+/* 横から出る面 */
+dialog { margin: 0 0 0 auto; width: min(460px, 100%); max-width: 100%; height: 100%; max-height: 100%; border: 0; border-left: 1px solid var(--edge); padding: 18px 22px; color: var(--ink) }
+dialog::backdrop { background: rgb(20 35 55 / 25%) }
+dialog .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px }
+dialog h2 { font-size: 19px }
+.leak { border-top: 1px solid var(--line); padding: 10px 0 }
+.leak > button:first-child { display: block; width: 100% }
+.leak .kind { color: var(--stopink); font-weight: 700; font-size: 13px }
+details .leak .kind { color: var(--sub) }
+.form { display: grid; gap: 14px }
+.form label { display: grid; gap: 4px; font-weight: 600; font-size: 14px }
+.form textarea { border: 1px solid var(--edge); border-radius: 5px; padding: 6px 8px; font-weight: 400 }
+.form .btn { justify-self: start }
+body[data-frozen] :is(.say, #add, #team-edit, .undo, .dismiss) { display: none }
+@media (max-width: 1000px) { :root { --name: 52px; --title: 148px; --side: 14px } .person .name { font-size: 15px } .days > * { padding-inline: 5px } .days small { margin-left: 3px } }
+@media (max-width: 700px) { :root { --name: 42px; --title: 128px } .person .name, .person .title { font-size: 14px } .end i { display: none } .person .title { white-space: normal; word-break: auto-phrase; line-height: 1.25; display: flex; align-items: center; min-height: 34px; padding-block: 2px }
+  .person .lane { align-self: center } .days > * { padding-inline: 3px; font-size: 14px } .days small { display: block; margin: 0 } .days .stone { display: none } .word { padding-left: 6px; font-size: 12px } .end { font-size: 12px } }
+@media (max-width: 480px) { .chart { overflow-x: auto } .days, .person, .key { min-width: 500px } .top, .days { position: static } }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth } .card { transition: box-shadow .2s } }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>朝会</h1><span class="date"><span id="date"></span>　<span id="team"></span></span>
+  <nav class="turn" aria-label="話す順番"><button id="back">← 前</button><button id="current" title="全員に戻る" aria-live="polite"></button><button id="forward">次の人 →</button></nav>
+  <div class="menu"><button id="toChart" hidden>↑ 表へ</button><button id="leaks"></button><button id="add">宿題を足す</button><button id="team-edit">メンバー</button><button id="toDone">終わった案件</button><div id="toolbar"></div></div>
+</header>
+<div id="hint" role="status"></div>
+<main>
+  <section class="chart" aria-label="案件ごとの矢印"><div class="days" id="days"></div><div id="rows"></div>
+    <p class="key"><span><i style="background:var(--god)"></i>進んでいる</span><span><i style="background:var(--warnd)"></i>注意（調査中・遅れそう）</span><span><i style="background:var(--stopd)"></i>詰まり（返事待ちなど）</span><span><i style="border:1.5px dashed var(--none)"></i>期限が決まっていない</span><span>矢印の先が期限、濃い所が進んだ分</span></p></section>
+  <section class="cards" aria-label="案件の詳細"><h2><span id="cardsTitle"></span><button id="showAll">全員を見る</button></h2><div id="groups"></div><div id="doneBox" class="group"></div></section>
+</main>
+<dialog id="panel" aria-labelledby="panelTitle"><div class="head"><h2 id="panelTitle"></h2><button id="close" class="btn">閉じる</button></div><div id="content"></div><p id="notice" class="note" role="alert"></p></dialog>
+<script type="application/json" id="sample">{"team":"見本チーム","today":"2026-12-16","previous":"2026-12-15","members":["青木","石川","遠藤","岡本","平野","工藤","黒田","斎藤","杉山","高木","中川","原田","松本"],"order":["青木","石川","遠藤","岡本","平野","工藤","黒田","斎藤","杉山","高木","中川","原田","松本"],"watchers":[],"milestones":[{"name":"テスト開始","date":"2026-12-18"},{"name":"画面の確定","date":"2026-12-25"}],"tasks":[{"key":"[\"青木\",\"検索画面の並び替え\",1]","member":"青木","prevStatus":"順調","isNew":false,"idle":0,"title":"検索画面の並び替え","status":"順調","now":"テスト中","progress":7,"start":"2026-12-10","due":"2026-12-18","dueIsEstimate":false,"next":"絞り込みと組み合わせて試す","log":[{"date":"2026-12-16","text":"件数の表示まで動いた"},{"date":"2026-12-14","text":"並び替えが動いた"},{"date":"2026-12-10","text":"2案から1つに決めた"}],"comments":[],"steps":[],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"青木\",\"検索の速さの調査\",1]","member":"青木","prevStatus":"順調","isNew":false,"idle":0,"title":"検索の速さの調査","status":"注意","now":"調査中","progress":3,"start":"2026-12-15","due":"2026-12-17","dueIsEstimate":false,"next":"遅い条件を3つに絞る","log":[{"date":"2026-12-16","text":"件数が多い月だけ遅い。原因の候補は2つ"},{"date":"2026-12-15","text":"遅い画面を並べた"}],"comments":[{"by":"進行役","date":"2026-12-16","time":"10:03:00","text":"件数の多い月を1つに決めて調べよう","ask":false}],"steps":[],"own":"注意","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"石川\",\"帳票の余白直し\",1]","member":"石川","prevStatus":"順調","isNew":false,"idle":0,"title":"帳票の余白直し","status":"順調","now":"確認待ち","progress":8,"start":"2026-12-14","due":"2026-12-16","dueIsEstimate":false,"next":"印刷の見本を送る","log":[{"date":"2026-12-16","text":"縦は直した。横は来週"},{"date":"2026-12-14","text":"ずれる所を数えた"}],"comments":[],"steps":[],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"石川\",\"帳票の項目追加\",1]","member":"石川","prevStatus":"注意","isNew":false,"idle":0,"title":"帳票の項目追加","status":"詰まり","now":"返事待ち","progress":4,"start":"2026-12-11","due":"2026-12-17","dueIsEstimate":false,"next":"業務側に、項目の並び順を決めてもらう","log":[{"date":"2026-12-16","text":"並び順の案を2つ出して返事待ち"},{"date":"2026-12-11","text":"足す項目が決まった"}],"comments":[],"steps":[],"own":"詰まり","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"石川\",\"古い帳票の片づけ\",1]","member":"石川","prevStatus":"順調","isNew":false,"idle":1,"title":"古い帳票の片づけ","status":"順調","now":"数えている","progress":2,"start":"2026-12-15","due":"2026-12-24","dueIsEstimate":false,"next":"","log":[{"date":"2026-12-15","text":"使われていない帳票を数え始めた"}],"comments":[],"steps":[],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-15","doneDate":""},{"key":"[\"遠藤\",\"夜間処理の見直し\",1]","member":"遠藤","prevStatus":"注意","isNew":false,"idle":0,"title":"夜間処理の見直し","status":"注意","now":"原因を調査中","progress":5,"start":"2026-12-09","due":"2026-12-18","dueIsEstimate":false,"next":"止まった日の記録を並べる","log":[{"date":"2026-12-16","text":"週に1回だけ止まる。曜日に決まりは無さそう"},{"date":"2026-12-09","text":"全部で14本あった"}],"comments":[],"steps":[],"own":"注意","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"遠藤\",\"再実行の手順書\",1]","member":"遠藤","prevStatus":"順調","isNew":false,"idle":0,"title":"再実行の手順書","status":"順調","now":"読み合わせ中","progress":7,"start":"2026-12-14","due":"2026-12-17","dueIsEstimate":false,"next":"初めての人に試してもらう","log":[{"date":"2026-12-16","text":"手順は書けた"}],"comments":[],"steps":[],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"遠藤\",\"夜間処理の一覧づくり\",1]","member":"遠藤","prevStatus":"完了","isNew":false,"idle":6,"title":"夜間処理の一覧づくり","status":"完了","now":"","progress":10,"start":"2026-12-08","due":"","dueIsEstimate":false,"next":"","log":[{"date":"2026-12-08","text":"終わった"}],"comments":[],"steps":[],"own":"完了","n":1,"updated":"2026-12-08","doneDate":"2026-12-08"},{"key":"[\"岡本\",\"権限の一覧づくり\",1]","member":"岡本","prevStatus":"順調","isNew":false,"idle":0,"title":"権限の一覧づくり","status":"順調","now":"部署ごとに作成中","progress":5,"start":"2026-12-14","due":"2026-12-22","dueIsEstimate":false,"next":"","log":[{"date":"2026-12-16","text":"半分できた"},{"date":"2026-12-14","text":"部署に聞き始めた"}],"comments":[],"steps":[{"text":"営業","done":true},{"text":"経理","done":true},{"text":"総務","done":false},{"text":"人事","done":false}],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"岡本\",\"権限の申請フォーム\",1]","member":"岡本","prevStatus":"順調","isNew":false,"idle":0,"title":"権限の申請フォーム","status":"順調","now":"実装中","progress":5,"start":"2026-12-15","due":"2026-12-18","dueIsEstimate":false,"next":"入力の抜けを止める","log":[{"date":"2026-12-16","text":"必須の項目を減らした"}],"comments":[],"steps":[],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"平野\",\"テスト環境の作り直し\",1]","member":"平野","prevStatus":"詰まり","isNew":false,"idle":0,"title":"テスト環境の作り直し","status":"詰まり","now":"容量の返事待ち","progress":3,"start":"2026-12-14","due":"2026-12-16","dueIsEstimate":false,"next":"基盤の担当に、容量を増やしてもらう","log":[{"date":"2026-12-16","text":"申請は出した。まだ返事が無い"},{"date":"2026-12-14","text":"容量が足りず途中で止まった"}],"comments":[{"by":"進行役","date":"2026-12-15","time":"10:06:20","text":"昼までに返事が無ければ、こちらからも聞く","ask":false}],"steps":[],"own":"詰まり","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"平野\",\"テストデータの用意\",1]","member":"平野","prevStatus":"注意","isNew":true,"idle":0,"title":"テストデータの用意","status":"注意","now":"環境待ち","progress":4,"start":"2026-12-16","due":"2026-12-18","dueIsEstimate":false,"next":"環境が戻りしだい入れる","log":[{"date":"2026-12-16","text":"データは作った。入れる所が無い"}],"comments":[],"steps":[],"own":"注意","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"平野\",\"テスト結果のまとめ方\",1]","member":"平野","prevStatus":"これから","isNew":false,"idle":0,"title":"テスト結果のまとめ方","status":"これから","now":"","progress":null,"start":"2026-12-17","due":"","dueIsEstimate":false,"next":"","log":[],"comments":[],"steps":[],"own":"これから","startGiven":true,"startYear":false,"n":1,"updated":"","doneDate":""},{"key":"[\"工藤\",\"お知らせ機能\",1]","member":"工藤","prevStatus":"順調","isNew":false,"idle":0,"title":"お知らせ機能","status":"順調","now":"文面を作成中","progress":7,"start":"2026-12-11","due":"2026-12-17","dueIsEstimate":false,"next":"文面を3つ用意する","log":[{"date":"2026-12-16","text":"出す期間を決めた"},{"date":"2026-12-11","text":"画面の右上に出すと決めた"}],"comments":[],"steps":[{"text":"出す場所","done":true},{"text":"出す期間","done":true},{"text":"文面","done":false}],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"工藤\",\"お知らせの既読表示\",1]","member":"工藤","prevStatus":"順調","isNew":false,"idle":1,"title":"お知らせの既読表示","status":"順調","now":"設計中","progress":2,"start":"2026-12-15","due":"2026-12-25","dueIsEstimate":false,"next":"","log":[{"date":"2026-12-15","text":"数え方を調べ始めた"}],"comments":[],"steps":[],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-15","doneDate":""},{"key":"[\"工藤\",\"お知らせの出す場所決め\",1]","member":"工藤","prevStatus":"完了","isNew":false,"idle":3,"title":"お知らせの出す場所決め","status":"完了","now":"","progress":10,"start":"2026-12-11","due":"","dueIsEstimate":false,"next":"","log":[{"date":"2026-12-11","text":"終わった"}],"comments":[],"steps":[],"own":"完了","n":1,"updated":"2026-12-11","doneDate":"2026-12-11"},{"key":"[\"黒田\",\"文字化けの調査\",1]","member":"黒田","prevStatus":"注意","isNew":false,"idle":1,"title":"文字化けの調査","status":"完了","now":"","progress":10,"start":"2026-12-14","due":"2026-12-15","dueIsEstimate":false,"next":"","log":[{"date":"2026-12-15","text":"元のファイルの保存形式が原因。直し方も共有した"},{"date":"2026-12-14","text":"起きる場所を集めた"}],"comments":[],"steps":[],"own":"完了","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-15","doneDate":"2026-12-15"},{"key":"[\"黒田\",\"取り込み処理の分割\",1]","member":"黒田","prevStatus":"順調","isNew":false,"idle":0,"title":"取り込み処理の分割","status":"順調","now":"2つ目を実装中","progress":3,"start":"2026-12-14","due":"2026-12-22","dueIsEstimate":false,"next":"","log":[{"date":"2026-12-16","text":"1つ目は前と同じ結果になった"},{"date":"2026-12-14","text":"分け方を決めた"}],"comments":[],"steps":[{"text":"1つ目","done":true},{"text":"2つ目","done":false},{"text":"3つ目","done":false}],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"黒田\",\"取り込みの件数確認\",1]","member":"黒田","prevStatus":"順調","isNew":false,"idle":0,"title":"取り込みの件数確認","status":"順調","now":"照合中","progress":6,"start":"2026-12-15","due":"2026-12-17","dueIsEstimate":false,"next":"","log":[{"date":"2026-12-16","text":"先月分は合っている"},{"date":"2026-12-15","text":"照らす表を作った"}],"comments":[],"steps":[],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"斎藤\",\"利用者への案内文\",1]","member":"斎藤","prevStatus":"順調","isNew":false,"idle":0,"title":"利用者への案内文","status":"順調","now":"言い回しを確認中","progress":8,"start":"2026-12-14","due":"2026-12-18","dueIsEstimate":false,"next":"読みにくい所を直す","log":[{"date":"2026-12-16","text":"1枚に収めた"},{"date":"2026-12-14","text":"下書き"}],"comments":[],"steps":[],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"斎藤\",\"問い合わせの分類\",1]","member":"斎藤","prevStatus":"順調","isNew":false,"idle":1,"title":"問い合わせの分類","status":"順調","now":"分類中","progress":4,"start":"2026-12-15","due":"","dueIsEstimate":false,"next":"","log":[{"date":"2026-12-15","text":"多いのは、ログインと帳票の2つ"}],"comments":[],"steps":[],"own":"順調","startGiven":true,"startYear":false,"n":1,"updated":"2026-12-15","doneDate":""},{"key":"[\"斎藤\",\"案内を送る相手の一覧\",1]","member":"斎藤","prevStatus":"これから","isNew":true,"idle":0,"title":"案内を送る相手の一覧","status":"これから","now":"","progress":null,"start":"2026-12-16","due":"2026-12-18","dueIsEstimate":false,"next":"部署ごとに1人ずつ決める","log":[{"date":"2026-12-16","text":"朝会で出た宿題（進行役）"}],"comments":[],"steps":[],"n":1,"own":"これから","homework":true,"updated":"2026-12-16","doneDate":""},{"key":"[\"杉山\",\"監視の通知を減らす\",1]","member":"杉山","prevStatus":"注意","isNew":false,"idle":0,"title":"監視の通知を減らす","status":"注意","now":"止める物を選定中","progress":4,"start":"2026-12-10","due":"2026-12-21","dueIsEstimate":false,"next":"要らない通知を止める案を出す","log":[{"date":"2026-12-16","text":"1日40件のうち、見るべき物は3件ほど"},{"date":"2026-12-10","text":"通知を全部集めた"}],"comments":[],"steps":[],"own":"注意","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"杉山\",\"障害の時の連絡順\",1]","member":"杉山","prevStatus":"順調","isNew":false,"idle":5,"title":"障害の時の連絡順","status":"順調","now":"表を作成中","progress":6,"start":"2026-12-07","due":"2026-12-18","dueIsEstimate":true,"next":"","log":[{"date":"2026-12-09","text":"連絡先の表を新しくした"},{"date":"2026-12-07","text":"今の順番を聞いた"}],"comments":[],"steps":[],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-09","doneDate":""},{"key":"[\"高木\",\"ログイン画面の直し\",1]","member":"高木","prevStatus":"順調","isNew":false,"idle":0,"title":"ログイン画面の直し","status":"順調","now":"テスト中","progress":8,"start":"2026-12-10","due":"2026-12-17","dueIsEstimate":false,"next":"文字の大きさをそろえる","log":[{"date":"2026-12-16","text":"スマートフォンの崩れは直った"},{"date":"2026-12-10","text":"崩れる画面を集めた"}],"comments":[],"steps":[],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"高木\",\"パスワード再設定\",1]","member":"高木","prevStatus":"順調","isNew":false,"idle":0,"title":"パスワード再設定","status":"順調","now":"実装中","progress":5,"start":"2026-12-14","due":"2026-12-23","dueIsEstimate":false,"next":"","log":[{"date":"2026-12-16","text":"メールが届く所まで動いた"},{"date":"2026-12-14","text":"流れを書いた"}],"comments":[],"steps":[],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"高木\",\"ログイン画面の下書き\",1]","member":"高木","prevStatus":"完了","isNew":false,"idle":13,"title":"ログイン画面の下書き","status":"完了","now":"","progress":10,"start":"2026-11-27","due":"","dueIsEstimate":false,"next":"","log":[{"date":"2026-11-27","text":"終わった"}],"comments":[],"steps":[],"own":"完了","n":1,"updated":"2026-11-27","doneDate":"2026-11-27"},{"key":"[\"中川\",\"マスタの整理\",1]","member":"中川","prevStatus":"注意","isNew":false,"idle":0,"title":"マスタの整理","status":"注意","now":"持ち主を確認中","progress":3,"start":"2026-12-14","due":"2026-12-23","dueIsEstimate":false,"next":"重なっている行の持ち主を聞く","log":[{"date":"2026-12-16","text":"同じ名前で意味の違う行が12件"},{"date":"2026-12-14","text":"行を全部並べた"}],"comments":[],"steps":[],"own":"注意","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"中川\",\"コード表の統一\",1]","member":"中川","prevStatus":"順調","isNew":false,"idle":6,"title":"コード表の統一","status":"順調","now":"比べている","progress":2,"start":"2026-12-08","due":"2026-12-15","dueIsEstimate":false,"next":"","log":[{"date":"2026-12-08","text":"表が3つあるので1つに寄せる"}],"comments":[{"by":"進行役","date":"2026-12-15","time":"10:04:10","text":"どの表に寄せるか、明日までに決めて","ask":true}],"steps":[],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-08","doneDate":""},{"key":"[\"原田\",\"画面の共通部品\",1]","member":"原田","prevStatus":"順調","isNew":false,"idle":0,"title":"画面の共通部品","status":"順調","now":"ボタンを作成中","progress":3,"start":"2026-12-09","due":"2026-12-22","dueIsEstimate":false,"next":"","log":[{"date":"2026-12-16","text":"入力欄は終わった"},{"date":"2026-12-09","text":"似た部品が9つあった"}],"comments":[],"steps":[{"text":"入力欄","done":true},{"text":"ボタン","done":false},{"text":"表","done":false}],"own":"順調","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"原田\",\"部品の使い方の説明\",1]","member":"原田","prevStatus":"これから","isNew":false,"idle":0,"title":"部品の使い方の説明","status":"これから","now":"","progress":null,"start":"2026-12-18","due":"2026-12-25","dueIsEstimate":false,"next":"","log":[],"comments":[],"steps":[],"own":"これから","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"","doneDate":""},{"key":"[\"松本\",\"リリースの段取り\",1]","member":"松本","prevStatus":"注意","isNew":false,"idle":0,"title":"リリースの段取り","status":"注意","now":"戻し方を検討中","progress":3,"start":"2026-12-14","due":"2026-12-22","dueIsEstimate":false,"next":"戻す手順を決める","log":[{"date":"2026-12-16","text":"出す順番は決まった。戻し方がまだ"},{"date":"2026-12-14","text":"前回の手順を読んだ"}],"comments":[],"steps":[{"text":"出す順番を決める","done":true},{"text":"戻す手順を決める","done":false},{"text":"当日の連絡先を書く","done":false}],"own":"注意","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":""},{"key":"[\"松本\",\"議事録のひな形\",1]","member":"松本","prevStatus":"順調","isNew":false,"idle":0,"title":"議事録のひな形","status":"完了","now":"","progress":10,"start":"2026-12-14","due":"2026-12-16","dueIsEstimate":false,"next":"","log":[{"date":"2026-12-16","text":"3行で書ける形にした"},{"date":"2026-12-14","text":"今の議事録を集めた"}],"comments":[],"steps":[],"own":"完了","startGiven":true,"startYear":false,"dueYear":false,"n":1,"updated":"2026-12-16","doneDate":"2026-12-16"},{"key":"[\"松本\",\"引き継ぎ資料\",1]","member":"松本","prevStatus":"順調","isNew":false,"idle":0,"title":"引き継ぎ資料","status":"順調","now":"目次まで","progress":1,"start":"2026-12-15","due":"","dueIsEstimate":false,"next":"","log":[{"date":"2026-12-16","text":"中身はこれから"}],"comments":[],"steps":[],"own":"順調","startGiven":true,"startYear":false,"n":1,"updated":"2026-12-16","doneDate":""}],"warnings":[],"void":[],"leaks":[{"rank":1,"kind":"消えた案件","member":"高木","title":"本人確認の下調べ","n":1,"key":"","text":"前回はあったのに、完了にならないまま見当たりません（名前を変えた時も出ます）"},{"rank":1,"kind":"期限切れ","member":"中川","title":"コード表の統一","n":1,"key":"[\"中川\",\"コード表の統一\",1]","text":"12/15 を過ぎています"},{"rank":1,"kind":"返事の無い指摘","member":"中川","title":"コード表の統一","n":1,"key":"[\"中川\",\"コード表の統一\",1]","text":"12/15 進行役: どの表に寄せるか、明日までに決めて"},{"rank":2,"kind":"動きが無い","member":"杉山","title":"障害の時の連絡順","n":1,"key":"[\"杉山\",\"障害の時の連絡順\",1]","text":"5日（休みを除く）書かれていません"},{"rank":2,"kind":"動きが無い","member":"中川","title":"コード表の統一","n":1,"key":"[\"中川\",\"コード表の統一\",1]","text":"6日（休みを除く）書かれていません"},{"rank":3,"kind":"期限が無い","member":"平野","title":"テスト結果のまとめ方","n":1,"key":"[\"平野\",\"テスト結果のまとめ方\",1]","text":"期限を書くと、矢印で出ます"},{"rank":3,"kind":"期限が無い","member":"斎藤","title":"問い合わせの分類","n":1,"key":"[\"斎藤\",\"問い合わせの分類\",1]","text":"期限を書くと、矢印で出ます"},{"rank":3,"kind":"期限が無い","member":"松本","title":"引き継ぎ資料","n":1,"key":"[\"松本\",\"引き継ぎ資料\",1]","text":"期限を書くと、矢印で出ます"}]}</script>
+<script type="text/plain" id="howto">
+# 朝会ファイルの書き方
+
+自分の名前のファイルに書く。朝会の画面は、全員のファイルから自動で出来ます。
+そろえるのは、下の4行の書き方だけ。記録の中身は自由に書いてください。
+
+## 案件を1つ書く時（写して使う）
+
+## 案件の名前
+状況: 順調
+いま: テスト中
+期限: 12/18
+- 12/16 やったこと、分かったこと
+
+## 毎日やること
+- 動いた案件に、1行足す。新しい行を上に書く
+- 「いま:」が変わっていたら直す（調査中、実装中、確認待ち など）
+
+## 変わった時だけやること
+- 状況と期限を直す
+- 終わったら「状況: 完了」にする。消さずに残す
+
+## 状況は5つ
+- これから = まだ始めていない
+- 順調 = 進んでいる（青）
+- 注意 = 進みが悪い、調べている（黄）
+- 詰まり = 返事待ちなど、自分では進められない（赤）。「次: だれに何をしてほしいか」も書く
+- 完了 = 終わった
+
+## 書くと便利な物（書かなくてもよい）
+- 進み: 6 = 10のうちどこまで来たか。矢印の濃い所になる
+- 開始: 12/10 = 始めた日。無ければ、一番古い記録の日になる
+- 次: 次にやること
+- 期限: 12/18 見込み = まだ決まりではない期限
+- [ ] 小さく分けた作業 = 終わったら [x]。進みは自動で出る
+
+## やらないでほしいこと
+- 途中の案件を黙って消す、名前を変える（漏れとして画面に出ます）
+- 同じ名前の案件を2つ作る
+- ほかの人のファイルを直す（同時に保存すると、片方が消えることがあります）
+</script>
+<script>
+window.ASAKAI_SOURCE = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+/* 朝会ボードの読み取り部。各自の Markdown と朝会メモ → 画面用の台帳。ブラウザと node の両方で動く。
+   決まり: 1つのファイルに書く人は1人だけ。本人のファイルは読むだけで、画面からは書かない。
+   朝会で足したコメント・指摘・状況・宿題は、書いた人ごとの朝会メモに1行ずつ足し、読む時に案件へ重ねる。
+   読めない書き方は、黙って捨てずに warnings か leaks に出す。 */
+(function (root) {
+  'use strict';
+  const STATUS = ['これから', '順調', '注意', '詰まり', '完了'];
+  const ALIAS = { '未着手': 'これから', '予定': 'これから', '開始前': 'これから', 'ok': '順調', '問題なし': '順調', '進行中': '順調', '対応中': '順調', '作業中': '順調',
+    '遅れ': '注意', '遅延': '注意', '要注意': '注意', '調査中': '注意', '停止': '詰まり', '止まっている': '詰まり', 'ブロック': '詰まり', '返事待ち': '詰まり', '回答待ち': '詰まり', '待ち': '詰まり',
+    '済': '完了', '済み': '完了', '終了': '完了', '終わり': '完了', 'done': '完了' };
+  const KEYS = { '状況': 'status', '状態': 'status', 'ステータス': 'status', 'いま': 'now', '今': 'now', '進み': 'progress', '進捗': 'progress', '進捗率': 'progress', '期限': 'due', '締切': 'due', '〆切': 'due',
+    '開始': 'start', '開始日': 'start', '始めた日': 'start', '次': 'next', '次にやること': 'next' };
+  const STALE_DAYS = 5, ASK_DAYS = 10, FORM = '案件の名前';
+  const WEIGHT = { '完了': 0, 'これから': 1, '順調': 2, '注意': 3, '詰まり': 4 };
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  // 1文字を1文字に置き換えるだけ（長さが変わらないので、切り出しの位置がずれない）
+  const half = s => s.replace(/[０-９Ａ-Ｚａ-ｚ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/／/g, '/').replace(/％/g, '%').replace(/．/g, '.').replace(/　/g, ' ');
+  const pad = n => String(n).padStart(2, '0');
+  const iso = t => new Date(t).toISOString().slice(0, 10);
+  const oneLine = s => String(s || '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+  const lines = text => String(text || '').replace(/^﻿/, '').split(/\r\n|\n|\r/);
+  const md = d => `${+d.slice(5, 7)}/${+d.slice(8, 10)}`;
+
+  // ---- 日付 ----
+  function ymd(y, m, d) { const t = new Date(Date.UTC(y, m - 1, d)); return t.getUTCMonth() === m - 1 && t.getUTCDate() === d ? iso(t) : ''; }
+  // 期限など先の日付: 年が無ければ、今日に一番近い年
+  function dates(text, today) {
+    const t = half(text), found = [], re = /(\d{4})\s*[-\/年.]\s*(\d{1,2})\s*[-\/月.]\s*(\d{1,2})|(\d{1,2})\s*[\/月]\s*(\d{1,2})/g;
+    for (let m; (m = re.exec(t));) {
+      if (m[1]) found.push(ymd(+m[1], +m[2], +m[3]));
+      else {
+        const base = Date.parse(today), ty = +today.slice(0, 4), gap = y => Math.abs(Date.UTC(y, m[4] - 1, +m[5]) - base);
+        found.push(ymd([ty - 1, ty, ty + 1].sort((a, b) => gap(a) - gap(b))[0], +m[4], +m[5]));
+      }
+    }
+    return found.filter(Boolean);
+  }
+  // 「12/25（12/18から延期）」「12/25 ※当初12/18」は前、「12/10→12/25」「12/18から12/25に延期」は後ろの日付を使う。
+  // 矢印の無いまま2つ並んでいたら、どちらと読んだかを知らせる（doubt）
+  function readDue(text, today) {
+    const main = text.replace(/[（(][^（）()]*[）)]/g, ' ').replace(/※.*$/, ''), d = dates(main, today), arrow = /[→⇒➡➔➜⇨⟶〜～~]|->/.test(main);
+    if (!d.length) return { date: dates(text, today)[0] || '', doubt: false };
+    return { date: arrow || /延期|変更|延長|延ば/.test(main) ? d[d.length - 1] : d[0], doubt: d.length > 1 && !arrow };
+  }
+  const readDate = (text, today) => readDue(text, today).date;
+  const shift = (d, n) => ymd(+d.slice(0, 4) + n, +d.slice(5, 7), +d.slice(8, 10)) || d;
+  // 記録の日付: 済んだことを書く場所なので、今日より先にはしない。少し先の日付は予定の話とみて、日付なしで残す
+  const LEAD = /^(?:(\d{4})[-\/年.](\d{1,2})[-\/月.](\d{1,2})日?|(\d{1,2})\/(\d{1,2})|(\d{1,2})月(\d{1,2})日|(\d{1,2})\.(\d{1,2})(?=\s))(?!\d)\s*[:：]?\s*/;
+  function readLog(body, today) {
+    const m = half(body).match(LEAD);
+    if (!m) return { date: '', text: body.trim() };
+    const ty = +today.slice(0, 4), mo = +(m[2] || m[4] || m[6] || m[8]), d = +(m[3] || m[5] || m[7] || m[9]);
+    let date = ymd(m[1] ? +m[1] : ty, mo, d);
+    if (!date) return { date: '', text: body.trim() };
+    if (date > today) { if (m[1] || Date.parse(date) - Date.parse(today) <= 31 * 864e5) return { date: '', text: body.trim() }; date = ymd(ty - 1, mo, d); }
+    return { date, text: body.slice(m[0].length).trim() };
+  }
+  // 土日と、チームのファイルに書いた休みを除いた日数
+  function workdays(from, to, off) {
+    let n = 0;
+    for (let t = Date.parse(from) + 864e5; t <= Date.parse(to); t += 864e5) { const w = new Date(t).getUTCDay(); if (w && w !== 6 && !(off && off.has(iso(t)))) n++; }
+    return n;
+  }
+
+  // ---- 各自のファイル ----
+  const statusOf = v => { const k = half(v).trim().toLowerCase(); return STATUS.includes(k) ? k : own(ALIAS, k) ? ALIAS[k] : ''; };
+  function readProgress(v) {
+    const t = half(v); let m = t.match(/(\d+(?:\.\d+)?)\s*%/);
+    if (m) return Math.min(10, Math.round(+m[1] / 10));
+    m = t.match(/(\d+)\s*\/\s*(\d+)/); if (m && +m[2]) return Math.min(10, Math.round(10 * m[1] / m[2]));
+    m = t.match(/(\d+)/); return m ? Math.min(10, +m[1] > 10 ? Math.round(+m[1] / 10) : +m[1]) : null;
+  }
+  const BULLET = /^\s*(?:[-*・－–+]|\d{1,2}[.)](?=\s))\s*/;
+  function keyOfLine(l) {
+    const t = l.replace(BULLET, '').trim(), m = t.match(/^([^\s:：]{1,8})\s*[:：]\s*(.*)$/);
+    if (m && own(KEYS, m[1])) return { key: KEYS[m[1]], value: m[2].trim() };
+    const s = t.match(/^(状況|状態)\s+(\S+)$/);
+    return s && statusOf(s[2]) ? { key: 'status', value: s[2] } : null;
+  }
+  function titleOf(l) {   // 「## 名前」のほか、字下げ・全角・空白なし・■ も見出しとして読む
+    const t = l.trim(); let m = t.match(/^([#＃]+)(\s*)(.*?)\s*[#＃]*$/);
+    if (m && m[3] && !(m[1].length === 1 && !m[2] && /^\d/.test(m[3]))) return { title: m[3], level: m[1].length };
+    m = t.match(/^[■◆●◇□]\s*(.+)$/) || t.match(/^【(.+)】$/) || t.match(/^\*\*([^*]+)\*\*$/); return m ? { title: m[1], level: 2, weak: true } : null;   // weak＝記録の小見出しかもしれない。すぐ下が「状況:」の時だけ見出しにする
+  }
+  const newTask = title => ({ title, status: '', now: '', progress: null, start: '', due: '', dueIsEstimate: false, next: '', log: [], comments: [], steps: [] });
+  function settle(t, today) {
+    const day = t.log.map(x => x.date).filter(Boolean).sort();
+    t.updated = day[day.length - 1] || '';
+    // 年の無い日付の手直し: 始めた日が1か月以上先なら去年、期限が始めた日より前なら来年
+    if (t.start && !t.startYear && Date.parse(t.start) - Date.parse(today) > 31 * 864e5 && shift(t.start, -1) <= today && !(t.due && t.due > t.start)) t.start = shift(t.start, -1);
+    if (t.start && t.due && !t.dueYear && Date.parse(t.start) - Date.parse(t.due) > 90 * 864e5) t.due = shift(t.due, 1);
+    if (!t.start) t.start = day[0] || '';
+    if (t.progress === null && t.steps.length) t.progress = Math.round(10 * t.steps.filter(x => x.done).length / t.steps.length);
+    if (t.own === '完了') t.progress = 10;
+    t.doneDate = t.own === '完了' ? t.updated || today : '';
+  }
+  function parseMember(text, opt) {
+    const today = opt.today, name = opt.name, warnings = [], tasks = [], L = lines(text);
+    // 先頭の「写して使う型」は出さない。ただし、型の中に直接書いてあれば読む（書いたのに出ない、を防ぐ）
+    const hide = new Set();
+    L.forEach((l, i) => {
+      if (!/^\s*<!--/.test(l)) return;
+      const n = L.slice(i).findIndex(x => x.includes('-->')), end = n < 0 ? i : i + n, part = L.slice(i, end + 1);
+      const used = part.some(x => { const h = titleOf(x), k = keyOfLine(x), g = readLog(x.replace(BULLET, ''), today); return (h && h.title !== FORM) || (k && k.value && k.key !== 'status') || (g.date && g.text); });
+      if (used) { hide.add(i); hide.add(end); } else for (let k = i; k <= end; k++) hide.add(k);
+    });
+    // 囲み（```）とみなすのは、閉じる行が後ろにある時だけ。1行で閉じる物と、閉じ忘れは数えない
+    const mark = /^\s*(```|~~~)/, fence = L.map((l, i) => (mark.test(l) && !/(```|~~~).*\1/.test(l) ? i : -1)).filter(i => i >= 0), inCode = i => { for (let k = 0; k + 1 < fence.length; k += 2) if (i > fence[k] && i < fence[k + 1]) return true; return false; };
+    let cur = null, has = {};
+    const open = title => { tasks.push(cur = newTask(title)); has = {}; };
+    const nextKey = i => { const l = L.slice(i + 1).find(x => x.trim()); return l ? keyOfLine(l) : null; };
+    L.forEach((l, i) => {
+      if (mark.test(l) && !/[^`~\s]/.test(l.replace(/^\s*(```|~~~)\w*/, ''))) return;   // 囲みの記号だけの行は出さない。中は読む
+      if (!l.trim() || hide.has(i)) return;
+      const h = titleOf(l);
+      const loose = h && (h.weak || inCode(i)), below = loose ? (nextKey(i) || {}).key : '';
+      // 記録の小見出しとして扱うが、すぐ下に期限などがあれば案件の書き間違いかもしれないので、黙っていない
+      if (loose && below !== 'status' && (below || (!h.weak && h.level > 1))) warnings.push(`${name}の「${l.trim().slice(0, 30)}」は、案件として出していません。案件なら「## 名前」と、すぐ下に「状況:」を書いてください`);
+      if (h && !(loose && below !== 'status')) {
+        if (h.level === 1 && !tasks.length && (h.title.includes(name) || name.includes(h.title))) return;   // 先頭の「# 名前」
+        open(h.title); return;
+      }
+      // 見出しの印が無くても、すぐ下が「状況:」なら案件の名前とみなす（今の案件に状況がまだ無い時は、その案件の話）
+      const bare = l.replace(BULLET, '').trim();
+      if ((!cur || has.status) && !keyOfLine(l) && !/^\s*[-*・－–+|[［]/.test(l) && !LEAD.test(bare) && !LEAD.test(l.trim()) && (nextKey(i) || {}).key === 'status') { open(bare); return; }
+      if (!cur) { warnings.push(`${name}のファイルの「${l.trim().slice(0, 30)}」は、案件の見出し（## 名前）より前にあるので出ていません`); return; }
+      const step = l.match(/^\s*(?:[-*・－+]\s*)?[[［]\s*([xX✓✔レ]?)\s*[\]］]\s*(.+?)\s*$/);
+      if (step) { cur.steps.push({ text: step[2], done: !!step[1] }); return; }
+      const k = keyOfLine(l);
+      if (!k) {
+        if (/^\s*\|/.test(l)) warnings.push(`${name}「${cur.title}」の表は読めません。1行ずつ書いてください`);
+        const r = readLog(l.trim().match(LEAD) ? l.trim() : l.replace(BULLET, ''), today);
+        if (r.text || r.date) cur.log.push(r);
+        return;
+      }
+      const v = k.value; if (!v) return;
+      if (has[k.key]) {   // 新しい物は上に書く決まりなので、先に出た方を使う
+        if (k.key === 'status' || k.key === 'due') warnings.push(`${name}「${cur.title}」に「${k.key === 'status' ? '状況' : '期限'}」が2回出てきます。次の案件の見出し（## 名前）が抜けていないか見てください`);
+        return;
+      }
+      has[k.key] = true;
+      if (k.key === 'status') {
+        cur.own = statusOf(v);
+        if (!cur.own) { cur.own = '注意'; if (!cur.now) cur.now = v; warnings.push(`${name}「${cur.title}」の状況「${v}」は決まった言葉ではないので、注意として出しています`); }
+        else if (!STATUS.includes(v) && !cur.now) cur.now = v;                // 「状況: 返事待ち」なら、矢印の中の言葉にも使う
+      } else if (k.key === 'progress') cur.progress = readProgress(v);
+      else if (k.key === 'start') { cur.start = readDate(v, today); cur.startGiven = !!cur.start; cur.startYear = /\d{4}/.test(half(v)); }
+      else if (k.key === 'due') {
+        const r = readDue(v, today); cur.due = r.date; cur.dueYear = /\d{4}/.test(half(v)); cur.dueIsEstimate = /見込|頃|ごろ|予定/.test(v);
+        if (r.doubt) warnings.push(`${name}「${cur.title}」の期限「${v}」に日付が2つあります。${md(r.date)} と読みました`);
+        if (!cur.due && !/未定|なし|無し/.test(v)) warnings.push(`${name}「${cur.title}」の期限「${v}」を日付として読めません`);
+      } else cur[k.key] = v;
+    });
+    const seen = new Map();
+    for (const t of tasks.slice().reverse()) {                                // 新しい案件は上に足すので、番号は下（古い方）から数える
+      if (!t.own) { t.own = t.log.length ? '順調' : 'これから'; if (t.log.length) warnings.push(`${name}「${t.title}」に状況が書かれていません`); }
+      t.n = (seen.get(t.title) || 0) + 1; seen.set(t.title, t.n);
+      if (t.n === 2) warnings.push(`${name}のファイルに「${t.title}」が2つあります。別の名前にしてください`);
+      t.status = t.own; settle(t, today);
+      if (t.startGiven && t.due && t.due < t.start) warnings.push(`${name}「${t.title}」は、開始（${md(t.start)}）が期限（${md(t.due)}）より後になっています`);
+    }
+    return { name, tasks, warnings };
+  }
+
+  const same = s => s.normalize('NFKC').replace(/\s/g, '');   // 「山田 太郎」と「山田　太郎」は同じ人
+  const findName = (n, names) => names.find(x => x === n) || names.find(x => same(x) === same(n)) || n;
+
+  // ---- チームのファイル ----
+  function parseTeam(text, today) {
+    const out = { team: '', order: [], watchers: [], milestones: [], off: new Set(), warnings: [] }; let inMs = false;
+    lines(text).forEach(l => {
+      let m = l.match(/^#\s+(.+?)\s*$/); if (m) { out.team = m[1]; return; }
+      m = l.match(/^##\s+(.+?)\s*$/); if (m) { inMs = /マイルストーン|節目/.test(m[1]); return; }
+      m = l.match(/^\s*(席順|順番)\s*[:：]\s*(.+)$/); if (m) { if (out.order.length) out.warnings.push(`チームのファイルに席順の行が2つあります。「${l.trim()}」は使っていません`); else out.order = m[2].split(/[,、，]/).map(s => s.trim()).filter(Boolean); return; }
+      m = l.match(/^\s*見る人\s*[:：]\s*(.+)$/); if (m) { out.watchers = m[1].split(/[,、，]/).map(s => s.trim()).filter(Boolean); return; }
+      m = l.match(/^\s*休み\s*[:：]\s*(.+)$/);
+      if (m) {
+        m[1].split(/[,、，]/).forEach(s => {
+          const [a, b] = s.split(/[〜～~]|から|\s*[-–－ー]\s*(?=\d{1,2}[\/月])/).map(x => dates(x, today)[0]);
+          if (!a) { if (s.trim()) out.warnings.push(`チームのファイルの休み「${s.trim()}」を日付として読めません`); return; }
+          for (let t = Date.parse(a), i = 0; t <= Date.parse(b || a) && i < 60; t += 864e5, i++) out.off.add(iso(t));
+        });
+        return;
+      }
+      m = inMs && half(l).match(/^\s*[-*・]\s*((?:\d{4}[-\/年])?\d{1,2}[-\/月]\d{1,2}日?)\s*/);
+      if (m && l.slice(m[0].length).trim()) out.milestones.push({ name: l.slice(m[0].length).trim(), date: dates(m[1], today)[0] || '' });
+      else if (inMs && l.trim()) out.warnings.push(`チームのファイルの節目「${l.trim()}」は「- 12/25 名前」の形で書いてください`);
+    });
+    out.milestones = out.milestones.filter(m => m.date);
+    out.milestones.sort((a, b) => a.date.localeCompare(b.date));
+    return out;
+  }
+
+  // 席順と見る人の行だけを書き換える。ほかの行（休み・節目・書き足した文）には触らない
+  function editTeam(text, o) {
+    const eol = /\r\n/.test(text) ? '\r\n' : '\n', L = String(text || '').split(/\r\n|\n/);
+    const put = (re, label, names, after) => {
+      const at = L.findIndex(l => re.test(l)), line = `${label}: ${names.join('、')}`;
+      if (at >= 0) { if (names.length) L[at] = line; else L.splice(at, 1); return; }
+      if (!names.length) return;
+      const k = L.findIndex(l => after.test(l)); L.splice(k + 1, 0, line);
+    };
+    put(/^\s*(席順|順番)\s*[:：]/, '席順', o.members, /^#\s/); put(/^\s*見る人\s*[:：]/, '見る人', o.watchers || [], /^\s*(席順|順番)\s*[:：]/);
+    return L.join(eol);
+  }
+
+  // ---- 朝会メモ（1行に1つ。書いた人ごとのファイル） ----
+  //   - 2026-12-16 10:05:33 石川「帳票の項目追加」 コメント: 並び順は案1で決定
+  //   - 2026-12-16 10:05:40 石川「帳票の項目追加」 指摘: 並び順を今日中に決める（記録: 3）  ← 返事がほしい物。その時の記録の数
+  //   - 2026-12-16 10:06:02 石川「帳票の項目追加」 状況: 詰まり → 完了（本人: 詰まり・記録: 3）
+  //   - 2026-12-16 10:07:15 石川「容量の確認」 宿題: 申請を見る（期限: 2026-12-18）
+  function memoLine(e) {
+    const tail = e.kind === '状況' ? `${e.from} → ${e.to}（本人: ${e.own || e.from}${e.logs != null ? `・記録: ${e.logs}` : ''}）` : oneLine(e.text) + (e.kind === '宿題' && e.due ? `（期限: ${e.due}）` : e.kind === '指摘' && e.logs != null ? `（記録: ${e.logs}）` : '');
+    return `- ${e.date} ${e.time || '00:00:00'} ${e.member}「${oneLine(e.title)}」${e.n > 1 ? '#' + e.n : ''} ${e.kind}: ${tail}`;
+  }
+  function parseMemo(text, fileName) {
+    const L = lines(text), head = L.map(l => l.match(/^#\s*朝会メモ（(.+)）\s*$/)).find(Boolean), by = head ? head[1] : fileName.replace(/\.md$/i, ''), out = [];
+    L.forEach(l => {
+      const m = l.match(/^-\s+(\d{4}-\d{2}-\d{2})(?:\s+(\d{2}:\d{2}:\d{2}))?\s+(.+?)「(.+?)」(?:#(\d+))?\s+(コメント|指摘|状況|宿題):\s*(.*)$/); if (!m) return;
+      const e = { date: m[1], time: m[2] || '00:00:00', member: m[3], title: m[4], n: +(m[5] || 1), kind: m[6], text: m[7].trim(), by };
+      if (e.kind === '状況') { const v = e.text.match(/^(\S+)\s*→\s*([^\s（]+)(?:（本人: (.+?)(?:・記録: (\d+))?）)?$/); if (!v || !STATUS.includes(v[2])) return; e.from = v[1]; e.to = v[2]; e.own = v[3] || v[1]; if (v[4]) e.logs = +v[4]; }
+      if (e.kind === '宿題') { const v = e.text.match(/^(.*?)（期限: (\d{4}-\d{2}-\d{2})）$/); if (v) { e.text = v[1]; e.due = v[2]; } }
+      if (e.kind === '指摘') { const v = e.text.match(/^(.*?)（記録: (\d+)）$/); if (v) { e.text = v[1]; e.logs = +v[2]; } }
+      out.push(e);
+    });
+    return out;
+  }
+  const keyOf = (member, title, n) => JSON.stringify([member, title, n]);
+  const eventId = e => [e.date, e.time, e.by, keyOf(e.member, e.title, e.n), e.to].join(' ');
+  function applyMemos(people, memos, ctx) {
+    const seen = new Set(), events = [];
+    memos.forEach(m => parseMemo(m.text, m.name).forEach(e => { const id = e.by + memoLine(e); if (!seen.has(id)) { seen.add(id); events.push(e); } }));   // 写しのメモの同じ行は1つにまとめる
+    events.sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+    const find = e => { const p = people.find(x => x.name === e.member); return p && p.tasks.find(t => t.title === e.title && t.n === e.n); };
+    events.filter(e => e.kind === '宿題').forEach(e => {
+      const p = people.find(x => x.name === e.member); if (!p || p.tasks.some(t => t.title === e.title)) return;   // 本人が書いたら、本人の物だけを出す
+      const t = Object.assign(newTask(e.title), { n: 1, own: 'これから', status: 'これから', next: e.text, due: e.due || '', start: e.date, log: [{ date: e.date, text: `朝会で出た宿題（${e.by}）` }], homework: true });
+      settle(t, ctx.today); p.tasks.push(t);
+    });
+    events.filter(e => e.kind !== '宿題').forEach(e => {
+      const t = find(e);
+      if (!t) { if (e.kind !== '状況' && ctx.days(e.date) < ASK_DAYS && people.some(p => p.name === e.member)) ctx.lost.push(e); return; }
+      if (e.kind !== '状況') { t.comments.push({ by: e.by, date: e.date, time: e.time, text: e.text, ask: e.kind === '指摘', logs: e.logs }); return; }
+      // 朝会で変えた状況は、本人が状況の行を変えるまで効く。一度でも変えたら（控えの void）、元に戻しても使わない
+      if (t.own !== e.own || ctx.voided.has(eventId(e))) { ctx.dead.push(eventId(e)); return; }
+      t.last = e;
+    });
+    people.forEach(p => p.tasks.forEach(t => {
+      const e = t.last; delete t.last; if (!e) return;
+      t.changedAt = e.date; t.changedBy = e.by; if (e.date > t.updated) t.updated = e.date;
+      if (e.to === t.own) return;
+      if (!t.homework) t.conflict = e.to;
+      // 変えた後に本人が記録を足していて、状況の行は前のまま＝どちらが本当か分からない。重い方を出して、見落としを防ぐ
+      const later = t.log.some(x => x.date > e.date) || (e.logs != null && t.log.length > e.logs);
+      t.status = later && WEIGHT[t.own] > WEIGHT[e.to] ? t.own : e.to;
+      t.doneDate = t.status === '完了' ? e.date : '';
+    }));
+  }
+
+  // ---- 組み立て ----
+  const COPY = /\s*(?:\(\d+\)|（\d+）|-\s*コピー.*|[(（][^()（）]*(?:conflict|競合)[^()（）]*[)）])$/i;
+  // files・memos: [{name:'青木.md', text}]／snapshot: 前の朝会の控え（makeSnapshot の出力）／unread: 読めなかったファイルの名前
+  function buildBoard(files, teamText, snapshot, today, memos, unread) {
+    const team = parseTeam(teamText, today), prev = snapshot && snapshot.tasks ? snapshot.tasks : null, warnings = [], tasks = [], copies = [], people = [];
+    const base = f => f.name.replace(/\.md$/i, ''), names = new Set(files.map(base)), outside = new Map(), others = [];
+    team.order = team.order.map(n => findName(n, Array.from(names)));
+    const days = d => workdays(d, today, team.off);
+    files.forEach(f => {
+      const full = base(f), plain = full.replace(COPY, '');
+      const head = team.order.find(n => n !== full && names.has(n) && full.startsWith(n) && /^(?:の?コピー|[-_ 　(（])/.test(full.slice(n.length)));
+      if (head && !team.order.includes(full)) { copies.push({ name: head, file: f.name }); return; }
+      if (plain !== full && names.has(plain)) { copies.push({ name: plain, file: f.name }); return; }   // 共有フォルダが作った写しで、案件が二重に出るのを防ぐ
+      const p = Object.assign(parseMember(f.text, { name: full, today }), { file: f.name });
+      // 席順が、朝会の対象メンバーの一覧を兼ねる。載っていない人は出さず、出していないことを知らせる
+      if (team.order.length && !team.order.includes(full)) { others.push(p); return; }
+      people.push(p);
+    });
+    const rank = n => { const i = team.order.indexOf(n); return i < 0 ? 999 : i; };
+    people.sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name, 'ja'));
+    warnings.push(...team.warnings); people.forEach(p => warnings.push(...p.warnings));
+    const ctx = { today, days, lost: [], dead: [], voided: new Set((snapshot && snapshot.void) || []) };
+    applyMemos(people.concat(others), memos || [], ctx);
+    others.forEach(p => {
+      const left = p.tasks.filter(t => t.status !== '完了').map(t => t.title); outside.set(p.name, left);
+      warnings.push(`「${p.file}」は、メンバーに入っていないので出していません${left.length ? `（終わっていない案件が${left.length}件）` : ''}`);
+    });
+    people.forEach(p => p.tasks.forEach(t => {
+      const key = keyOf(p.name, t.title, t.n), was = prev && prev[key];
+      if (t.homework && was && was.s === '完了' && t.status !== '完了' && !t.changedAt) t.status = '完了';   // 本人が自分のファイルで終えて消した宿題を、出し直さない
+      // 終わった日: 前の控え以後の記録があればその日。状況だけ直した時は、気づいた日
+      if (t.status === '完了' && was) t.doneDate = was.s === '完了' ? was.done || t.doneDate : t.own !== '完了' && t.changedAt || (t.updated >= snapshot.date ? t.updated : today);
+      tasks.push(Object.assign({ key, member: p.name, prevStatus: was ? was.s : t.status, isNew: !!prev && !was, idle: t.updated && t.updated < today ? days(t.updated) : 0 }, t));
+    }));
+    const board = { team: team.team, today, previous: snapshot ? snapshot.date : '', members: people.map(p => p.name), order: team.order.length ? team.order : people.map(p => p.name), watchers: team.watchers, milestones: team.milestones, tasks, warnings, void: ctx.dead };
+    board.leaks = findLeaks(board, { copies, order: team.order, prev, snapshot, lost: ctx.lost, unread: unread || [], outside });
+    return board;
+  }
+
+  // ---- 漏れの見つけ役。人に書かせず、書いてある物と前回の控えから見つける。rank 1 はその場で決める物 ----
+  function unanswered(t, today) {   // 返事: 本人があとに書いた記録・本人のコメント・状況の変更。本人の問いには、ほかの人のコメント
+    const i = t.comments.map(c => c.ask).lastIndexOf(true), c = t.comments[i];
+    if (!c || c.date >= today) return null;
+    const after = t.comments.slice(i + 1);
+    if (c.by === t.member) return after.length ? null : c;
+    if (after.some(x => x.by === t.member) || t.log.some(x => x.date > c.date) || (t.changedAt && t.changedAt > c.date)) return null;
+    return c.logs != null && t.log.length > c.logs ? null : c;   // 同じ日の記録は、指摘した時より増えていれば返事とみなす
+  }
+  function findLeaks(b, x) {
+    const out = [], add = (rank, kind, t, text) => out.push({ rank, kind, member: t.member, title: t.title || '', n: t.n || 1, key: t.key || '', text });
+    const have = new Set(b.members), now = new Set(b.tasks.map(t => t.key)), before = x.prev ? Object.keys(x.prev).map(k => JSON.parse(k)) : [];
+    const unread = new Set(x.unread.map(n => n.replace(/\.md$/i, '')));
+    unread.forEach(n => add(1, 'ファイルを読めない', { member: n }, '共有フォルダの取り込み中かもしれません。少し待って開き直してください'));
+    const busy = before.filter(k => x.prev[keyOf(k[0], k[1], k[2])].s !== '完了').map(k => k[0]);
+    new Set(x.order.concat(busy)).forEach(n => { if (!have.has(n) && x.outside.has(n)) { const left = x.outside.get(n); if (left.length) add(1, '外した人の案件', { member: n }, `終わっていない案件が${left.length}件残っています（${left.join('、')}）。引き継ぐ人に「宿題を足す」で渡してください`); } else if (!have.has(n) && !unread.has(n)) add(1, 'ファイルが無い', { member: n }, x.order.includes(n) ? 'この人のファイルが見つかりません。チームを抜けたなら「メンバー」から外してください' : '終わっていない案件が残ったまま、ファイルが見つかりません'); });
+    x.copies.forEach(c => add(1, 'ファイルが2つある', { member: c.name }, `「${c.file}」は出していません。中身を見て、1つにまとめてください`));
+    before.forEach(([member, title, n]) => {
+      const k = keyOf(member, title, n);
+      if (have.has(member) && !now.has(k) && x.prev[k].s !== '完了') add(1, '消えた案件', { member, title, n }, '前回はあったのに、完了にならないまま見当たりません（名前を変えた時も出ます）');
+    });
+    x.lost.forEach(e => add(e.kind === '指摘' ? 1 : 2, `行き先の無い${e.kind}`, e, `${md(e.date)} ${e.by}: ${e.text}（案件の名前が変わったかもしれません）`));
+    b.tasks.forEach(t => {
+      if (t.conflict && t.changedAt < b.today) add(2, '状況の食い違い', t, `朝会で「${t.conflict}」に変えましたが、本人のファイルは「${t.own}」のままです。画面には「${t.status}」で出しています`);
+      const left = t.steps.filter(s => !s.done).length;
+      if (t.status === '完了') { if (left) add(2, '残りのある完了', t, `完了なのに、チェックの付いていない項目が${left}件あります`); return; }
+      if (t.due && t.due < b.today) add(t.dueIsEstimate ? 2 : 1, t.dueIsEstimate ? '見込みを過ぎた' : '期限切れ', t, `${md(t.due)} を過ぎています`);
+      const c = unanswered(t, b.today); if (c) add(1, '返事の無い指摘', t, `${md(c.date)} ${c.by}: ${c.text}`);
+      if (t.status === '詰まり' && !t.next) add(1, '次が無い詰まり', t, '詰まっているのに、次にやることが書かれていません');
+      if (t.homework) { if (t.idle >= STALE_DAYS) add(1, '手つかずの宿題', t, `朝会で出てから${t.idle}日（休みを除く）たっています`); }
+      else if (t.status !== 'これから') {
+        if (!t.updated) add(2, '記録が無い', t, '日付のある記録が1つもありません');
+        else if (t.idle >= ASK_DAYS) add(1, '長く動きが無い', t, `${t.idle}日（休みを除く）書かれていません。続けるか、やめるかを決めてください`);
+        else if (t.idle >= STALE_DAYS) add(2, '動きが無い', t, `${t.idle}日（休みを除く）書かれていません`);
+      }
+      if (!t.due) add(3, '期限が無い', t, '期限を書くと、矢印で出ます');
+    });
+    return out.sort((a, c) => a.rank - c.rank);
+  }
+
+  // ---- 朝会を終えた時の控え。次の朝会は、これと比べて変化と漏れを出す ----
+  // prev: 前の控え／dismissed: 「確かめた」を押した物（title が空なら、その人の分を全部）
+  function makeSnapshot(b, prev, dismissed) {
+    const tasks = {}, list = dismissed || [], ok = new Set(list.map(x => keyOf(x.member, x.title, x.n || 1))), left = new Set(list.filter(x => !x.title).map(x => x.member)), have = new Set(b.members);
+    b.tasks.forEach(t => { tasks[t.key] = { s: t.status }; if (t.doneDate) tasks[t.key].done = t.doneDate; });
+    // 消えた案件は、確かめ済みになるまで残す。ファイルが見えない人の分も、前の控えから引き継ぐ
+    if (prev && prev.tasks) Object.keys(prev.tasks).forEach(k => {
+      const member = JSON.parse(k)[0]; if (tasks[k] || ok.has(k) || left.has(member)) return;
+      if (!have.has(member) || prev.tasks[k].s !== '完了') tasks[k] = prev.tasks[k];
+    });
+    // 使わなくなった朝会の変更の印は、読めないファイルがあった日でも落とさない
+    return { date: b.today, tasks, void: Array.from(new Set(((prev && prev.void) || []).concat(b.void))) };
+  }
+
+  const api = { STATUS, parseMember, parseTeam, buildBoard, makeSnapshot, memoLine, parseMemo, editTeam, findName, readDate, readLog, workdays };
+  root.AsakaiCore = api;
+  if (typeof module !== 'undefined') module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+/* 画面。上が案件ごとの矢印、下が案件ごとの詳細カード。文字はすべて textContent で入れる（HTML として動かさない）。 */
+(function () {
+  'use strict';
+  const C = window.AsakaiCore, $ = id => document.getElementById(id), panel = $('panel'), content = $('content');
+  const KIND = { 'これから': 'later', '順調': 'go', '注意': 'warn', '詰まり': 'stop', '完了': 'done' }, DAY = 864e5, SPAN = 6.25, RECENT = 14;
+  const frozen = document.body.dataset.frozen;
+  let b, speaker = null, week = 0, view = null, lit = null, saving = 0, typingIme = false;
+  const drafts = new Map(), opened = new Set();
+
+  function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
+  function btn(cls, text, run) { const n = el('button', cls, text); n.type = 'button'; n.onclick = run; return n; }
+  const md = d => +d.slice(5, 7) + '/' + +d.slice(8, 10), wd = d => '日月火水木金土'[new Date(d).getUTCDay()];
+  const when = d => (Math.abs(gap(d, b.today)) > 330 ? d.slice(0, 4) + '/' : '') + md(d);   // 1年近く離れた日付には年を付ける
+  const add = (d, n) => new Date(Date.parse(d) + n * DAY).toISOString().slice(0, 10), gap = (a, z) => Math.round((Date.parse(a) - Date.parse(z)) / DAY);
+  const active = () => b.tasks.filter(t => t.status !== '完了'), finished = () => b.tasks.filter(t => t.status === '完了').sort((x, y) => y.doneDate.localeCompare(x.doneDate));
+  const monday = () => add(b.today, -((new Date(b.today).getUTCDay() + 6) % 7) + week * 7);
+
+  // ===== 矢印の表 =====
+  function drawDays() {
+    const m = monday(), box = $('days'), head = el('div', 'week');
+    head.append(btn('', '‹', () => { week--; drawChart(); }), btn('', week ? '今週へ' : '今週', () => { week = 0; drawChart(); }), btn('', '›', () => { week++; drawChart(); }));
+    head.children[0].setAttribute('aria-label', '前の週'); head.children[2].setAttribute('aria-label', '次の週');
+    box.replaceChildren(el('div'), head);
+    for (let i = 0; i < 6; i++) {
+      const d = add(m, i), c = el('div', d === b.today && i < 5 ? 'today' : '', i < 5 ? md(d) : '翌週から先');
+      if (i < 5) c.append(el('small', '', wd(d) + (d === b.today ? '・今日' : '')));
+      b.milestones.filter(s => (i < 5 ? s.date === d : s.date > add(m, 4))).slice(0, 2).forEach(s => c.append(el('span', 'stone', (i < 5 ? '' : md(s.date) + ' ') + s.name)));
+      box.append(c);
+    }
+  }
+  // 横の位置。月〜金が 0〜5、翌週から先は 5〜6.25 に縮めて置く
+  const from = n => Math.max(0, Math.min(5, n)), to = n => (n < 0 ? 0 : n <= 4 ? n + 1 : n <= 6 ? 5 : 5.25 + Math.min(.42, (n - 7) / 50));
+  function laneOf(t) {
+    const m = monday(), done = t.status === '完了', end = done ? t.doneDate : t.due, late = !done && t.due && t.due < b.today;
+    const s = from(gap(t.start || b.today, m)), lane = btn('lane ' + KIND[t.status] + (end ? '' : ' open'), null, () => jump(t.key));
+    let e = end ? to(gap(end, m)) : SPAN;
+    if (late) e = Math.max(e, to(gap(b.today, m)));                 // 過ぎた期限は、今日まで伸ばして赤い字で知らせる
+    const arrow = el('span', 'arrow'), word = el('span', 'word', t.now || t.status), tail = el('span', 'end' + (late ? ' late' : ''));
+    arrow.style.left = 100 * Math.min(s, Math.max(0, e - .2)) / SPAN + '%'; arrow.style.width = 100 * Math.max(.2, e - s) / SPAN + '%'; word.style.left = arrow.style.left;
+    arrow.style.setProperty('--p', 10 * (t.progress || 0) + '%');
+    const prog = !done && t.progress ? t.progress + '割' : '';
+    tail.textContent = late ? md(t.due) + (t.dueIsEstimate ? ' の見込みを超過' : ' の期限を超過') : done ? '完了' : !end ? '期限なし' : gap(end, m) > 4 ? when(end) + (t.dueIsEstimate ? '頃' : '') : prog;
+    if (!late && !done && end && prog && gap(end, m) > 4) tail.append(el('i', '', '・' + prog));
+    if (done) word.textContent = t.now || '';
+    if (!done && end && end < m && !(late && week === 0)) { lane.classList.add('past'); arrow.style.display = 'none'; word.textContent = ''; if (!late) tail.textContent = '期限は ' + when(end); }
+    lane.setAttribute('aria-label', [t.member, t.title, t.status, t.now, end && (done ? '完了 ' : '期限 ') + md(end), prog && '進み' + prog].filter(Boolean).join('、'));
+    lane.append(arrow, word, tail); return lane;
+  }
+  function drawChart() {
+    drawDays();
+    const m = monday(), f = add(m, 4);
+    $('rows').replaceChildren(...b.members.map(name => {
+      const list = b.tasks.filter(t => t.member === name && (t.status !== '完了' ? (t.start || b.today) <= add(m, 6) || week >= 0 : t.doneDate >= m && t.doneDate <= add(f, 2)));
+      const box = el('section', 'person' + (name === speaker ? ' on' : '')), n = btn('name', name, () => choose(name === speaker ? null : name)), rows = '1 / ' + (list.length + 1 || 2);
+      n.style.gridRow = rows; n.setAttribute('aria-pressed', String(name === speaker)); box.dataset.name = name; box.append(n);
+      if (!list.length) { box.append(el('div', 'none', '案件なし')); return box; }
+      for (let i = 0; i < 6; i++) { const c = el('div', 'cell' + (i < 5 && add(m, i) === b.today ? ' today' : '')); c.style.gridColumn = i + 3; c.style.gridRow = rows; box.append(c); }
+      list.forEach((t, i) => { const title = btn('title', t.title, () => jump(t.key)), lane = laneOf(t); title.title = t.title; title.style.gridRow = lane.style.gridRow = i + 1; box.append(title, lane); });
+      return box;
+    }));
+    fit();
+  }
+  function fit() {   // 期限の文字は、矢印か中の言葉の、長い方のすぐ後ろに置く。入らなければ右端に寄せる
+    const lanes = Array.from(document.querySelectorAll('.lane')), room = lanes.map(l => l.clientWidth - l.children[1].offsetLeft - l.children[2].offsetWidth - 14);
+    lanes.forEach((l, i) => { l.children[1].style.maxWidth = Math.max(40, room[i]) + 'px'; l.children[1].title = l.children[1].textContent; });
+    const at = lanes.map(l => { const [a, w, e] = l.children; return [e, Math.max(a.offsetLeft + a.offsetWidth, w.offsetLeft + w.offsetWidth), e.offsetWidth, l.clientWidth, w.offsetLeft + w.offsetWidth, l.classList.contains('open')]; });
+    at.forEach(([e, x, w, full, word, open]) => { e.style.left = e.parentNode.classList.contains('past') ? '8px' : open ? word + 12 + 'px' : Math.min(x + 7, full - w - 2) + 'px'; });
+  }
+
+  // ===== 詳細カード =====
+  function card(t) {
+    const box = el('article', 'card ' + KIND[t.status] + (lit === t.key ? ' lit' : '')), head = el('header'), h = el('h4', '', t.title), st = el('select', 'st'), note = el('p', 'note');
+    box.dataset.key = t.key; box.tabIndex = -1; note.setAttribute('role', 'alert');
+    if (t.homework) h.append(el('em', '', '宿題')); else if (t.isNew) h.append(el('em', '', '新しい')); else if (t.prevStatus !== t.status) h.append(el('em', '', t.prevStatus + ' → ' + t.status));
+    C.STATUS.forEach(s => st.append(new Option(s, s))); st.value = t.status; st.disabled = !!frozen; st.setAttribute('aria-label', t.title + 'の状況');
+    st.onchange = () => act(note, () => changeStatus(t, st.value), '状況を変えられませんでした').then(ok => { if (!ok) st.value = t.status; });
+    head.append(h, st);
+    const span = el('p', 'span'), late = t.due && t.due < b.today;
+    span.append(t.start ? when(t.start) + ' から　期限 ' : '期限 ', el('b', late ? 'late' : '', t.due ? when(t.due) + '（' + wd(t.due) + '）' + (t.dueIsEstimate ? '見込み' : '') + (late ? '・超過' : '') : 'まだ決まっていない'));
+    box.append(head, span);
+    if (t.progress != null) { const bar = el('div', 'bar'), i = el('i'); i.style.width = t.progress * 10 + '%'; bar.append(i); bar.title = t.progress + '割'; box.append(bar); }
+    const dl = el('dl'); [['いま', t.now], ['次', t.next]].forEach(([k, v]) => { if (v) dl.append(el('dt', '', k), el('dd', '', v)); }); if (dl.children.length) box.append(dl);
+    if (t.steps.length) { const ul = el('ul', 'steps'); t.steps.forEach(x => ul.append(el('li', x.done ? 'ok' : '', x.text))); box.append(ul); }
+    const items = t.log.map((x, i) => ({ date: x.date, sort: x.date + '0', i, text: x.text })).concat(t.comments.map((x, i) => ({ date: x.date, sort: x.date + '1' + (x.time || ''), i: -i, text: x.text, by: x.by, ask: x.ask }))).sort((x, y) => y.sort.localeCompare(x.sort) || x.i - y.i);
+    const all = opened.has(t.key), shown = all ? items : items.slice(0, 3);
+    if (items.length) {
+      const ul = el('ul', 'log');
+      shown.forEach(x => { const li = el('li', (x.by ? 'talk' : '') + (x.ask ? ' ask' : '')), p = el('span'); if (x.ask) p.append(el('b', '', '返事がほしい　')); p.append(x.by ? x.by + '「' + x.text + '」' : x.text); li.append(el('time', '', x.date ? md(x.date) : ''), p); ul.append(li); });
+      box.append(ul);
+      if (items.length > 3) box.append(btn('more', all ? '少なくする' : 'あと' + (items.length - 3) + '件', () => { all ? opened.delete(t.key) : opened.add(t.key); drawCards(); }));
+    }
+    box.append(talkBox(t, note), note); return box;
+  }
+  const writers = () => Array.from(new Set(['進行役', ...b.members, ...(b.watchers || [])]));
+  function meSelect(cls) {
+    const s = el('select', cls); s.setAttribute('aria-label', '書く人'); s.append(new Option('書く人を選ぶ', '')); writers().forEach(n => s.append(new Option(n, n)));
+    s.value = api.me(); if (s.selectedIndex < 0) s.value = ''; s.onchange = () => { me = s.value; if (api.onComment) try { localStorage.setItem(ME, me); } catch { /* 覚えられなくても使える */ } document.querySelectorAll('select.me').forEach(x => { x.value = me; }); }; return s;
+  }
+  function talkBox(t, note) {
+    const f = el('form', 'say'), area = el('textarea'), row = el('div', 'act'), ask = el('input'), lab = el('label'), go = el('button', 'btn go', 'コメントする'), d = drafts.get(t.key) || { text: '', ask: false };
+    let ime = false;
+    area.placeholder = 'コメント'; area.setAttribute('aria-label', t.title + 'へのコメント'); area.value = d.text; ask.type = 'checkbox'; ask.checked = d.ask; lab.append(ask, ' 返事がほしい'); row.append(meSelect('me'), lab, go); f.append(area, row);
+    if (d.text) f.classList.add('open');
+    const keep = () => { if (area.value) drafts.set(t.key, { text: area.value, ask: ask.checked }); else drafts.delete(t.key); go.disabled = !area.value.trim(); }; keep();
+    area.onfocus = () => f.classList.add('open'); area.oninput = ask.onchange = keep;
+    f.addEventListener('focusout', e => { if (!f.contains(e.relatedTarget) && !area.value) f.classList.remove('open'); });
+    area.oncompositionstart = () => { ime = true; }; area.oncompositionend = () => { ime = false; };
+    area.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !ime && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); if (!go.disabled) f.requestSubmit(); } };
+    f.onsubmit = e => {
+      e.preventDefault(); const text = area.value.trim(); if (!text) return; go.disabled = true;
+      act(note, async () => { await addComment(t, text, ask.checked); }, 'コメントを足せませんでした').then(ok => { if (ok) { const again = cardOf(t.key); if (again) again.querySelector('textarea').focus({ preventScroll: true }); } else go.disabled = false; });
+    };
+    return f;
+  }
+  const cardOf = key => Array.from(document.querySelectorAll('.card')).find(x => x.dataset.key === key);
+  function drawCards() {
+    const names = speaker ? [speaker] : b.members;
+    $('cardsTitle').textContent = speaker ? speaker + 'の案件' : '案件の詳細'; $('showAll').hidden = !speaker;
+    $('groups').replaceChildren(...names.map(name => {
+      const g = el('section', 'group'), grid = el('div', 'grid'), list = active().filter(t => t.member === name); if (!speaker) g.append(el('h3', '', name));
+      grid.append(...list.map(card)); g.append(list.length ? grid : el('p', 'small', '今ある案件はありません')); return g;
+    }));
+    const rest = finished().filter(t => !speaker || t.member === speaker), recent = rest.filter(t => gap(b.today, t.doneDate || b.today) <= RECENT), old = rest.filter(t => !recent.includes(t)), box = $('doneBox');
+    const table = list => { const tb = el('table'); list.forEach(t => { const tr = el('tr'), what = el('td'), back = el('td'); what.append(el('b', '', t.title)); const memo = t.log.find(x => x.date) || t.log[0]; if (memo) what.append(el('div', 'small', memo.text)); const note = el('p', 'note'); what.append(note); back.append(btn('btn undo', '戻す', () => act(note, () => changeStatus(t, t.own === '完了' ? '順調' : t.own), '戻せませんでした'))); tr.append(el('td', '', md(t.doneDate || b.today)), el('td', '', t.member), what, back); tb.append(tr); }); return tb; };
+    box.replaceChildren(el('h3', '', '終わった案件　この' + RECENT + '日で' + recent.length + '件')); if (recent.length) box.append(table(recent));
+    if (old.length) { const d = el('details'); d.append(el('summary', '', 'それより前　' + old.length + '件'), table(old)); box.append(d); }
+  }
+
+  // ===== 話す順番 =====
+  function choose(name, move = true) {
+    speaker = b.members.includes(name) ? name : null; lit = null;
+    $('current').textContent = speaker ? speaker + ' ' + (b.members.indexOf(speaker) + 1) + '/' + b.members.length : '全員 ' + b.members.length + '人';
+    document.querySelectorAll('.person').forEach(p => { const on = p.dataset.name === speaker; p.classList.toggle('on', on); p.querySelector('.name').setAttribute('aria-pressed', String(on)); if (on && move) p.scrollIntoView({ block: 'nearest' }); });
+    drawCards();
+  }
+  const step = d => { const n = b.members.length; if (n) choose(b.members[speaker === null ? (d > 0 ? 0 : n - 1) : (b.members.indexOf(speaker) + d + n) % n]); };
+  function jump(key) {
+    const t = b.tasks.find(x => x.key === key); if (!t) return;
+    if (t.status === '完了') { $('doneBox').scrollIntoView({ block: 'start' }); return; }
+    if (speaker && speaker !== t.member) choose(null, false);
+    lit = key; document.querySelectorAll('.card').forEach(c => c.classList.toggle('lit', c.dataset.key === key));
+    const c = cardOf(key); if (c) { c.scrollIntoView({ block: 'center' }); c.focus({ preventScroll: true }); }
+  }
+
+  // ===== 書き込み =====
+  const ME = 'asakai-me:' + location.pathname, recallMe = () => { try { return localStorage.getItem(ME) || ''; } catch { return ''; } };
+  let me = '';
+  async function act(note, run, fallback) {
+    note.textContent = ''; if (!api.me()) { note.textContent = '先に「書く人」を選んでください'; const c = note.closest('.card'); if (c) c.querySelector('.say').classList.add('open'); else show('who'); return false; }
+    saving++; try { await run(); return true; } catch (e) { note.textContent = e && e.say ? e.say : fallback; return false; } finally { saving--; }
+  }
+  const patch = (key, p) => render({ ...b, tasks: b.tasks.map(t => (t.key === key ? { ...t, ...p } : t)) });
+  async function addComment(t, text, ask) {
+    if (api.onComment) { await api.onComment(t, text, ask); drafts.delete(t.key); api.redraw(); }
+    else { drafts.delete(t.key); patch(t.key, { comments: [...t.comments, { by: api.me(), date: b.today, time: '99:99', text, ask }] }); }
+  }
+  async function changeStatus(t, s) { if (s === t.status) return; if (api.onStatus) { await api.onStatus(t, s); api.redraw(); } else patch(t.key, { status: s, doneDate: s === '完了' ? b.today : '' }); }
+
+  // ===== 横から出る面 =====
+  const titles = { leaks: '漏れの確認', add: '宿題を足す', setup: 'はじめての設定', team: 'メンバー', who: '書く人' };
+  function show(v) { view = v; $('notice').textContent = ''; $('panelTitle').textContent = titles[v]; content.replaceChildren(); ({ leaks: drawLeaks, add: drawAdd, setup: drawSetup, team: drawTeam, who: drawWho })[v](); if (!panel.open) panel.showModal(); (content.querySelector('input,textarea,select') || $('close')).focus(); }
+  function close() { if (panel.open) panel.close(); }
+  function drawLeaks() {
+    const item = x => {
+      const box = el('div', 'leak'), t = b.tasks.find(k => k.key === x.key), main = btn('', null, () => { if (t) { close(); jump(x.key); } }), note = el('p', 'note');
+      main.append(el('div', 'kind', x.kind), el('b', '', [x.member, x.title].filter(Boolean).join('　')), el('div', '', x.text)); box.append(main);
+      if (['消えた案件', 'ファイルが無い', '外した人の案件'].includes(x.kind) && api.onDismiss) box.append(btn('btn dismiss', '確かめた。もう出さない', () => act(note, async () => { await api.onDismiss(x); api.redraw(); }, '記録できませんでした')), note);
+      return box;
+    };
+    const now = b.leaks.filter(x => x.rank === 1); content.replaceChildren(...(now.length ? now.map(item) : [el('p', 'small', 'いま決めることはありません')]));
+    const fold = (title, list) => { if (!list.length) return; const d = el('details'); d.append(el('summary', '', title + '　' + list.length + '件'), ...list); content.append(d); };
+    fold('あとで見ればよい物', b.leaks.filter(x => x.rank === 2).map(item)); fold('期限が決まっていない案件', b.leaks.filter(x => x.rank === 3).map(item)); fold('書き方の確認', b.warnings.map(w => el('div', 'leak', w)));
+  }
+  function form(fields, label, run) {
+    const f = el('form', 'form'), go = el('button', 'btn go', label), note = $('notice');
+    fields.forEach(([text, node]) => { const l = el('label', '', text); l.append(node); f.append(l); }); f.append(go); content.append(f);
+    f.onsubmit = async e => { e.preventDefault(); go.disabled = true; note.textContent = ''; saving++; try { await run(); close(); } catch (x) { note.textContent = x && x.say ? x.say : 'うまくいきませんでした'; go.disabled = false; } finally { saving--; } };
+  }
+  const input = (type, required) => { const n = el('input'); n.type = type; n.required = !!required; return n; };
+  function drawAdd() {
+    const by = meSelect('me'), who = el('select'), title = input('text', true), next = input('text'), due = input('date'); by.required = true; b.members.forEach(n => who.append(new Option(n, n))); if (speaker) who.value = speaker;
+    form([['だれに', who], ['何を', title], ['次にやること（書かなくてもよい）', next], ['期限', due], ['書く人', by]], '足す', async () => {
+      const o = { member: who.value, title: title.value.trim(), next: next.value.trim(), due: due.value };
+      if (b.tasks.some(t => t.member === o.member && t.title === o.title)) throw { say: '同じ名前の案件がもうあります' };
+      if (api.onAdd) { await api.onAdd(o); api.redraw(); }
+      else render({ ...b, tasks: [...b.tasks, { ...o, key: 'new' + b.tasks.length, n: 1, status: 'これから', own: 'これから', prevStatus: 'これから', homework: true, now: '', start: b.today, updated: b.today, doneDate: '', progress: null, idle: 0, log: [{ date: b.today, text: '朝会で出た宿題' }], comments: [], steps: [] }] });
+    });
+  }
+  const rowsOf = n => n.value.split('\n').map(x => x.trim()).filter(Boolean);
+  function nameArea(list, rows, required) { const n = el('textarea'); n.rows = rows; n.required = !!required; n.value = list.join('\n'); return n; }
+  function drawTeam() {
+    const names = nameArea(b.order || b.members, 10, true), seen = nameArea(b.watchers || [], 3);
+    content.append(el('p', 'small', '上に書いた人から順に話します。足した人のファイルは自動で出来ます。外した人のファイルは消えません。'));
+    form([['案件を出す人（話す順に、1行に1人）', names], ['見る人（案件は出さず、コメントだけする人）', seen]], '直す', async () => {
+      const o = { members: rowsOf(names), watchers: rowsOf(seen) };
+      if (api.onTeam) { await api.onTeam(o); api.redraw(); }
+      else render({ ...b, members: o.members, order: o.members, watchers: o.watchers, tasks: b.tasks.filter(t => o.members.includes(t.member)) });
+    });
+  }
+  function drawSetup() {
+    const team = input('text', true), names = nameArea([], 8, true), seen = nameArea([], 2), off = input('text'), stones = nameArea([], 3); stones.placeholder = '1/29 リリース'; off.placeholder = '12/29〜1/3';
+    form([['チームの名前', team], ['案件を出す人（話す順に、1行に1人）', names], ['見る人（コメントだけする人。書かなくてもよい）', seen], ['休み（書かなくてもよい）', off], ['チーム全体の節目（書かなくてもよい。1行に1つ）', stones]], 'ファイルを作る', () => api.onSetup({ team: team.value.trim(), members: rowsOf(names), watchers: rowsOf(seen), off: off.value.trim(), milestones: rowsOf(stones) }));
+  }
+  function drawWho() { content.append(el('p', 'small', 'コメントや変更は、書いた人ごとのファイルに残ります。一度選べば、この PC では覚えています。'), meSelect('me')); }
+
+  // ===== 全体 =====
+  function render(data) {
+    const typing = document.activeElement && document.activeElement.closest && document.activeElement.closest('.card'), key = typing && typing.dataset.key, pos = typing && document.activeElement.selectionStart;
+    b = data; $('date').textContent = md(b.today) + '（' + wd(b.today) + '）'; $('team').textContent = b.team;
+    const n = b.leaks.filter(x => x.rank === 1).length; $('leaks').textContent = (n ? '漏れ ' + n + '件' : '漏れなし') + (b.warnings.length ? '・書き方 ' + b.warnings.length : ''); $('leaks').classList.toggle('on', n > 0);
+    drawChart(); choose(speaker, false); if (view === 'leaks') drawLeaks();
+    if (key) { const c = cardOf(key), a = c && c.querySelector('textarea'); if (a && pos != null) { a.focus({ preventScroll: true }); a.setSelectionRange(pos, pos); } else if (c) c.focus({ preventScroll: true }); }
+  }
+  $('back').onclick = () => step(-1); $('forward').onclick = () => step(1); $('current').onclick = $('showAll').onclick = () => choose(null);
+  $('leaks').onclick = () => show('leaks'); $('add').onclick = () => show('add'); $('team-edit').onclick = () => show('team'); $('toDone').onclick = () => $('doneBox').scrollIntoView({ block: 'start' }); $('close').onclick = close; $('toChart').onclick = () => scrollTo(0, 0);
+  new IntersectionObserver(e => { $('toChart').hidden = e[0].isIntersecting; }).observe($('rows')); panel.onclose = () => { const v = view; view = null; if (api.onClose) api.onClose(v); };
+  document.addEventListener('compositionstart', () => { typingIme = true; }); document.addEventListener('compositionend', () => { typingIme = false; });
+  panel.onclick = e => { if (e.target === panel && e.clientX < panel.getBoundingClientRect().left) close(); };
+  document.addEventListener('keydown', e => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.isComposing || panel.open || e.target.closest('textarea,input,select')) return;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); step(e.key === 'ArrowRight' ? 1 : -1); } else if (e.key === 'Escape') choose(null);
+  });
+  new ResizeObserver(() => b && fit()).observe($('rows'));
+  new ResizeObserver(e => document.documentElement.style.setProperty('--top', e[0].target.offsetHeight + 'px')).observe(document.querySelector('.top'));
+  const api = window.AsakaiUI = { render, show, close, me: () => (writers().includes(me) ? me : ''), onTeam: null, recallMe: () => { me = recallMe(); }, onClose: null, redraw: () => drawCards(), onComment: null, onStatus: null, onAdd: null, onDismiss: null, onSetup: null,
+    busy: () => saving > 0 || typingIme || (panel.open && view !== 'leaks') };
+  render(JSON.parse($('sample').textContent));
+})();
+
+/* フォルダの読み書き。サーバーは使わない（Chrome・Edge の、フォルダを選んで読み書きする機能）。
+   フォルダの形: 名前.md（1人1枚・本人だけが書く）／_チーム.md（席順・休み・節目）
+   朝会メモ/書いた人.md（画面から足したコメント・状況・宿題）／記録/（朝会を終えた日の控え）
+   1つのファイルに書く人は1人だけ。共有フォルダで同時に保存しても、ほかの人の分が消えない。
+   「_」で始まる Markdown は、メンバーとして読まない。 */
+(function () {
+  'use strict';
+  const UI = window.AsakaiUI, C = window.AsakaiCore, $ = id => document.getElementById(id), bar = $('toolbar'), hint = $('hint');
+  const TEAM = '_チーム.md', HOWTO = '_書き方.md', LOGS = '記録', MEMO = '朝会メモ', OK = '確かめ済み.json', KEY = 'dir:' + location.pathname;   // 写した HTML が、前のチームのフォルダを勧めないよう場所ごとに覚える
+  const pad = n => String(n).padStart(2, '0');
+  const now = () => { const d = new Date(); return { date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, time: [d.getHours(), d.getMinutes(), d.getSeconds()].map(pad).join(':') }; };
+  const say = text => Object.assign(new Error(text), { say: text }), missing = e => !!e && e.name === 'NotFoundError';
+  let dir = null, board = null, prev = null, stamp = '', loading = null;
+
+  if (document.body.dataset.frozen) { hint.textContent = `${document.body.dataset.frozen} の朝会の控えです。書き込みはできません`; return; }
+  function button(text, main, run) { const b = document.createElement('button'); b.textContent = text; b.onclick = run; if (main) b.className = 'main'; return b; }
+
+  // ---- 前に選んだフォルダを覚えておく ----
+  const store = mode => new Promise((ok, ng) => { const r = indexedDB.open('asakai', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onerror = () => ng(r.error); r.onsuccess = () => ok(r.result.transaction('kv', mode).objectStore('kv')); });
+  const wait = r => new Promise((ok, ng) => { r.onsuccess = () => ok(r.result); r.onerror = () => ng(r.error); });
+  const recall = async () => { try { return await wait((await store('readonly')).get(KEY)); } catch { return null; } };
+  const remember = async h => { try { await wait((await store('readwrite')).put(h, KEY)); } catch { /* 覚えられなくても、毎回選べば使える */ } };
+
+  // ---- 読む ----
+  async function readText(h) {
+    const file = await h.getFile(), buf = await file.arrayBuffer(), sign = `${file.lastModified}:${file.size}`;
+    try { return { text: new TextDecoder('utf-8', { fatal: true }).decode(buf), sign }; } catch { return { text: new TextDecoder('shift_jis').decode(buf), sign }; }
+  }
+  const sub = async name => { try { return await dir.getDirectoryHandle(name); } catch (e) { if (missing(e)) return null; throw e; } };
+  async function mdFiles(where) {   // 1つ読めなくても止めず、名前だけ返す
+    const files = [], unread = []; if (!where) return { files, unread };
+    for await (const [raw, h] of where.entries()) {
+      const name = raw.normalize('NFC'); if (h.kind !== 'file' || !/\.md$/i.test(name)) continue;
+      try { files.push({ name, h, ...(await readText(h)) }); } catch { unread.push(name); }
+    }
+    return { files, unread };
+  }
+  async function snapshots(today) {   // 前の朝会の控え。新しい順に見て、壊れた物は飛ばして知らせる
+    const logs = await sub(LOGS), days = [], broken = []; let last = null; if (!logs) return { last, broken };
+    for await (const [name] of logs.entries()) { const m = name.match(/^(\d{4}-\d{2}-\d{2})\.json$/); if (m && m[1] < today) days.push(m[1]); }
+    for (const d of days.sort().reverse()) { try { const s = JSON.parse((await readText(await logs.getFileHandle(d + '.json'))).text); if (!s.tasks) throw 0; last = s; break; } catch { broken.push(d); } }
+    return { last, broken };
+  }
+  async function load(force) {
+    if (loading) { await loading.catch(() => {}); if (!force) return; }
+    loading = (async () => {
+      const top = await mdFiles(dir), memo = await mdFiles(await sub(MEMO)), today = now().date, people = top.files.filter(f => !f.name.startsWith('_')), team = top.files.find(f => f.name === TEAM);
+      const unread = top.unread.filter(n => !n.startsWith('_'));
+      if (!people.length && !unread.length) { board = null; UI.show('setup'); return; }
+      const sign = [today, ...top.files, ...memo.files].map(f => (f.name ? f.name + f.sign : f)).sort().join('|') + unread.join();
+      if (!force && sign === stamp) return;
+      const s = await snapshots(today), b = C.buildBoard(people, team ? team.text : '', s.last, today, memo.files, unread), ok = await dismissed(b.previous);
+      b.leaks = b.leaks.filter(x => !['消えた案件', 'ファイルが無い', '外した人の案件'].includes(x.kind) || !ok.some(d => d.member === x.member && d.title === x.title && d.n === x.n));
+      if (memo.unread.length) b.leaks.unshift({ rank: 1, kind: '朝会メモを読めない', member: '', title: memo.unread.join('、'), n: 1, key: '', text: '出ていないコメントがあるかもしれません。少し待って開き直してください' });
+      if (top.unread.includes(TEAM)) b.leaks.unshift({ rank: 1, kind: 'チームのファイルを読めない', member: '', title: TEAM, n: 1, key: '', text: '席順と休みが効いていません。少し待って開き直してください' });
+      s.broken.forEach(d => b.warnings.push(`${d} の朝会の控えが壊れていて読めません。その前の控えと比べています`));
+      board = b; prev = s; stamp = sign; hint.textContent = ''; UI.render(b);
+    })().finally(() => { loading = null; });
+    return loading;
+  }
+  const reload = () => load(true).catch(() => { hint.textContent = '書き込みは済みました。画面の読み直しに失敗したので、開き直してください'; });
+
+  // ---- 書く ----
+  async function writeFile(where, name, text) {
+    const h = await where.getFileHandle(name, { create: true }), w = await h.createWritable();
+    try { await w.write(text); await w.close(); } catch (e) { try { await w.abort(); } catch { /* 閉じ済み */ } throw e; }
+  }
+  // 自分の朝会メモの末尾に1行足す。続けて押されても、順番に1つずつ書く
+  let last = Promise.resolve();
+  function note(event) {
+    const me = UI.me(); if (!me) return Promise.reject(say('先に「書く人」を選んでください'));
+    const run = last.catch(() => {}).then(async () => {
+      const box = await dir.getDirectoryHandle(MEMO, { create: true }), name = `${me}.md`, line = C.memoLine({ n: 1, ...now(), ...event });
+      let old = null; try { old = await readText(await box.getFileHandle(name)); } catch (e) { if (!missing(e)) throw e; }
+      await writeFile(box, name, (old ? old.text.replace(/\s*$/, '\n') : `# 朝会メモ（${me}）\n\n朝会ボードが書くファイルです。手で直さないでください。\n\n`) + line + '\n');
+      let back = null; try { back = await readText(await box.getFileHandle(name)); } catch { /* 書けた直後に読めないだけ。ここで失敗にすると、二重に書かれる */ }
+      if (back && !back.text.includes(line)) throw say('書き込みを確かめられませんでした。もう一度試してください');
+    });
+    last = run;
+    return run.then(reload, e => { throw e && e.say ? e : say('書き込めませんでした。フォルダの許可を確かめてください'); });
+  }
+  async function dismissed(since) {   // 「もう出さない」と確かめた、消えた案件。前の朝会より後の分だけ使う
+    try { const l = JSON.parse((await readText(await (await sub(LOGS)).getFileHandle(OK))).text); return Array.isArray(l) ? l.filter(d => d.date >= since) : []; } catch { return []; }
+  }
+  // その日の控え（前回との比べに使う）と、その日の画面をそのまま残した HTML
+  async function finish() {
+    await load(true);
+    const logs = await dir.getDirectoryHandle(LOGS, { create: true }), day = board.today, src = window.ASAKAI_SOURCE, open = '<script type="application/json" id="sample">', at = src.indexOf(open) + open.length, end = src.indexOf('</' + 'script>', at);
+    await writeFile(logs, `${day}.json`, JSON.stringify(C.makeSnapshot(board, prev.last, await dismissed(board.previous)), null, 1));
+    const page = (src.slice(0, at) + JSON.stringify(board).replace(/</g, '\\u003c') + src.slice(end)).replace('<body>', () => `<body data-frozen="${day}">`);
+    await writeFile(logs, `${day}.html`, page);
+  }
+  UI.onRealFolder = () => {
+    // いまの記録の数を一緒に残す。あとで増えていれば、本人がそのあとに書いたと分かる
+    const logsOf = async t => {
+      try { const f = C.parseMember((await readText(await dir.getFileHandle(`${t.member}.md`))).text, { name: t.member, today: now().date }).tasks.find(x => x.title === t.title && x.n === t.n); if (f) return f.log.length; } catch { /* 読めなければ、画面に出ている数を使う */ }
+      return t.log.length;
+    };
+    UI.onComment = async (t, text, ask) => note({ kind: ask ? '指摘' : 'コメント', member: t.member, title: t.title, n: t.n, text, logs: ask ? await logsOf(t) : undefined });
+    UI.onStatus = async (t, to) => note({ kind: '状況', member: t.member, title: t.title, n: t.n, from: t.status, to, own: t.own, logs: await logsOf(t) });
+    UI.onAdd = o => note({ kind: '宿題', member: o.member, title: o.title, text: o.next, due: o.due });
+    UI.onDismiss = async x => {
+      const logs = await dir.getDirectoryHandle(LOGS, { create: true }), list = await dismissed(board.previous);
+      await writeFile(logs, OK, JSON.stringify(list.concat({ member: x.member, title: x.title, n: x.n, date: now().date }), null, 1)); await reload();
+    };
+    const checkNames = o => {
+      const all = o.members.concat(o.watchers), bad = all.find(n => /[\\/:*?"<>|「」、,，]/.test(n) || n.startsWith('_') || n.endsWith('.') || n === '進行役');
+      if (bad) throw say(`「${bad}」は名前に使えません`);
+      if (!o.members.length) throw say('案件を出す人を、1人以上書いてください');
+      const twice = all.find((n, i) => all.indexOf(n) !== i); if (twice) throw say(`「${twice}」が2回出てきます。同じ名字の人は、名前まで書いて分けてください`);
+    };
+    const matchNames = async o => {   // 空白や全角の違いだけなら、今あるファイルの名前に合わせる（空のファイルを新しく作って、元の案件を隠さない）
+      const have = []; for await (const [raw, h] of dir.entries()) { const n = raw.normalize('NFC'); if (h.kind === 'file' && /\.md$/i.test(n) && !n.startsWith('_')) have.push(n.replace(/\.md$/i, '')); }
+      const fixed = { ...o, members: o.members.map(n => C.findName(n, have)) }; checkNames(fixed); return fixed;
+    };
+    const makeFiles = async names => {   // もうあるファイルには触らない
+      const day = now().date, form = `<!-- 写して使う型。この囲みの中は画面に出ません\n## 案件の名前\n状況: 順調\nいま: \n期限: \n- ${+day.slice(5, 7)}/${+day.slice(8)} \n-->`;
+      for (const n of names) await put(`${n}.md`, `# ${n}\n\n${form}\n\n`);
+    };
+    const put = async (name, text) => { try { await dir.getFileHandle(name); } catch (e) { if (!missing(e)) throw e; await writeFile(dir, name, text); } };
+    UI.onTeam = async o => {
+      checkNames(o); o = await matchNames(o); let old = null; try { old = await readText(await dir.getFileHandle(TEAM)); } catch (e) { if (!missing(e)) throw e; }
+      await makeFiles(o.members.filter(n => !board.order.includes(n)));   // ファイルを先に作る（途中で止まっても「ファイルが無い」と出ない）
+      await writeFile(dir, TEAM, C.editTeam(old ? old.text : `# ${board.team || '朝会'}\n`, o)); await reload();
+    };
+    UI.onSetup = async o => {
+      checkNames(o); o = await matchNames(o);
+      await put(TEAM, `# ${o.team}\n席順: ${o.members.join('、')}\n${o.watchers.length ? `見る人: ${o.watchers.join('、')}\n` : ''}${o.off ? `休み: ${o.off}\n` : ''}\n## マイルストーン\n${o.milestones.map(m => '- ' + m.replace(/^[-・*]\s*/, '')).join('\n')}\n`);
+      await put(HOWTO, $('howto').textContent.trim() + '\n');
+      await makeFiles(o.members);
+      await load(true); await remember(dir);
+    };
+  };
+
+  // ---- つなぐ ----
+  function ready() {
+    UI.onRealFolder(); UI.recallMe(); hint.textContent = '';
+    const done = button('朝会を終える', false, async () => {
+      done.disabled = true;
+      try { await finish(); done.textContent = '控えを残しました'; setTimeout(() => { done.textContent = '朝会を終える'; done.disabled = false; }, 4000); }
+      catch { hint.textContent = '控えを残せませんでした。もう一度押してください'; done.disabled = false; }
+    });
+    done.title = 'その日の控えを「記録」フォルダに残す。次の朝会は、この控えと比べて変化と漏れを出す'; bar.replaceChildren(done);
+  }
+  async function open(handle) {
+    dir = handle; ready();
+    try { await load(true); } catch { dir = null; offer(); hint.textContent = 'フォルダを読めませんでした。もう一度選んでください'; return; }
+    if (board) await remember(handle);
+  }
+  // 設定をせずに閉じたら、つなぐ前に戻す（見本のまま書き込まれるのを防ぐ）
+  UI.onClose = v => { if (v === 'setup' && dir && !board) { dir = null; offer(); hint.textContent = '設定をしていないので、まだつながっていません。いまは見本を出しています'; } };
+  function offer(old) {
+    bar.replaceChildren(); UI.onComment = UI.onStatus = UI.onAdd = UI.onDismiss = UI.onSetup = UI.onTeam = null;
+    if (!window.showDirectoryPicker) { hint.textContent = '見本を出しています。名前も案件も架空です（自分たちのフォルダは、Chrome か Edge で開くと選べます）'; return; }
+    hint.textContent = old ? `前と同じフォルダ「${old.name}」を開けます（いまは見本を出しています）` : '見本を出しています。名前も案件も架空です';
+    const guard = run => async () => { try { await run(); } catch (e) { if (e && e.name !== 'AbortError') hint.textContent = `フォルダを開けませんでした（${e.name}）。会社の設定で止められているかもしれません`; } };
+    if (old) bar.append(button('前のフォルダを開く', true, guard(async () => { if (await old.requestPermission({ mode: 'readwrite' }) === 'granted') await open(old); else hint.textContent = '許可されなかったので、開けませんでした'; })));
+    bar.append(button(old ? '別のフォルダ' : 'フォルダを開く', !old, guard(async () => open(await window.showDirectoryPicker({ id: 'asakai', mode: 'readwrite' })))));
+  }
+  // ほかの人が書いた分を取り込む。書き込みや入力の途中では動かさない
+  const refresh = () => { if (dir && board && !document.hidden && !UI.busy()) load(false).catch(() => { hint.textContent = 'フォルダを読み直せませんでした'; }); };
+  setInterval(refresh, 20000); window.addEventListener('focus', refresh);
+  (async () => { const old = await recall(); if (old && old.queryPermission && await old.queryPermission({ mode: 'readwrite' }) === 'granted') return open(old); offer(old); })();
+})();
+
+</script>
+</body>
+</html>
