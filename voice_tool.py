@@ -10,14 +10,14 @@
       止めた後は残りの分だけを文字にするので、長く話しても待ちが短い）。
       重い時は tools\\voice\\settings.json に {"live": false} と書くと、途中の文字を出さない。
       画面の下の中央にも、話している間だけ「準備中」「入力中」の帯が出る（{"band": false} と書くと出さない）。
-F8:   「話す」を押すのと同じ。デスクトップの印「VoiceOn 話す」に、Windows の標準のショートカットキーとして付けてある
+F9:   「話す」を押すのと同じ。デスクトップの印「VoiceOn 話す」に、Windows の標準のショートカットキーとして付けてある
       （キーを替える・やめる時は、その印を右クリック → プロパティ → ショートカット キー）。
 会議: 「会議」を押して始め、もう一度押して終える。裏で文字にして meetings に置き、録音は消す。
 
 この道具は通信しない。キー操作を見張らない。文字を入れる時だけ、Ctrl+V を1回代わりに押す。
 """
 import time
-WOKE = time.time()      # このプロセスが動き始めた時刻。F8 の合図に書き、窓が気づくまでの秒を記録に残す（ほかの読み込みより先に取る）
+WOKE = time.time()      # このプロセスが動き始めた時刻。F9 の合図に書き、窓が気づくまでの秒を記録に残す（ほかの読み込みより先に取る）
 import datetime
 import faulthandler
 import hashlib
@@ -68,6 +68,7 @@ verify_self(os.path.abspath(__file__))
 # ==== 共通1 録音 ここから（voice_check.py とほぼ同じ中身） ====
 # 違う所: TrackWriter は、決めた長さ（3時間）より後を書かない。
 #         「話す」の録音の始まりは、最初の音が届いた時にする（下の MemoryTrack）。
+#         「話す」の録音は、片づけを待たずに戻る（待つのと、済んだかを確かめるのは talk_main）。
 RATE = 16000
 
 
@@ -283,15 +284,19 @@ def record(kind, writer, should_stop, report=None, pa=None, watch=default_endpoi
         return None, pa.paContinue
 
     flow = 0 if kind == "them" else 1
+    start = time.monotonic()
     first_id = watch(flow)
+    checked = time.monotonic()
     p = pa.PyAudio()
+    prepared = time.monotonic()
     stream = None
     try:
         stream, info, rate, ch = open_input(pa, p, kind, callback)
         change = Resampler(rate, ch)
         heard = looked = time.monotonic()
         if report:
-            report(dict(event="open", device=info["name"], rate=rate, channels=ch))
+            took = [round(checked - start, 2), round(prepared - checked, 2), round(heard - prepared, 2)]
+            report(dict(event="open", device=info["name"], rate=rate, channels=ch, took=took))
         while not should_stop():
             try:
                 data, t = q.get(timeout=0.1)
@@ -317,17 +322,24 @@ def record(kind, writer, should_stop, report=None, pa=None, watch=default_endpoi
         writer.close(time.monotonic())
     finally:
         # 閉じる所で固まる機器があっても、先へ進めるようにする
+        ok = []
+
         def shut():
             try:
                 if stream:
                     stream.stop_stream()
                     stream.close()
                 p.terminate()
+                ok.append(1)
             except Exception:
                 pass
-        th = threading.Thread(target=shut, daemon=True)
-        th.start()
-        th.join(3)
+        th = threading.Thread(target=shut, daemon=True, name="shut")
+        if hasattr(writer, "shut"):
+            writer.shut = (th, ok)
+            th.start()
+        else:
+            th.start()
+            th.join(3)
 
 
 def read_pcm(path):
@@ -767,10 +779,13 @@ def save_new(path, text):
 
 WINDOWS = os.name == "nt"
 TITLE = "VoiceOn mini"
-TALK_LINK, TALK_KEY = "VoiceOn 話す", 0x77       # 0x77 = F8
-PUSH_GAP_SEC = 1.0                               # これより短い間に続けて来た F8 の合図は、押しっぱなしとみなす
+TALK_LINK, TALK_KEY = "VoiceOn 話す", 0x78       # 0x78 = F9
+PUSH_GAP_SEC = 1.0                               # これより短い間に続けて来た F9 の合図は、押しっぱなしとみなす
 PUSH_OLD_SEC = 2.0                               # これより前の合図では話し始めない（窓が固まっていた間に押した分で、勝手に録らない）
-PUSH_LOOK_MS = 30                                # F8 の合図だけを、この間（ミリ秒）ごとに見る（ほかの見直しは 0.1秒ごとのまま）
+PUSH_LOOK_MS = 30                                # F9 の合図だけを、この間（ミリ秒）ごとに見る（ほかの見直しは 0.1秒ごとのまま）
+TAKE_BACK_SEC = 2.0
+BRING_WAIT_SEC, BRING_STEP_SEC = 0.15, 0.01
+SHELL_KINDS = ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow")
 THIS = os.path.abspath(__file__)
 CHUNK_SEC = 300                 # 録音のファイル1つの長さ
 MAX_MEETING_SEC = 3 * 3600      # 押し忘れの時に、自動で止める
@@ -1276,14 +1291,18 @@ class MemoryTrack(TrackWriter):
     最初の音が届いた時を始まりにする（マイクが開くまでの間を、無音として頭に足さない）。
     会議の2本は始まりをそろえる必要があるので、こうせずに、遅れた分を無音で埋めて時刻を合わせる。
     """
+    shut = None
 
     def __init__(self, t0):
         self.t0, self.level, self.blocks, self.written, self.parts, self.file = t0, 0.0, 0, 0, [], None
         self.limit = MAX_TALK_SEC + 60
+        self.first = None
 
     def feed(self, samples, t_end):
         if not self.written:
             self.t0 = t_end - len(samples) / RATE
+            if len(samples):
+                self.first = t_end
         super().feed(samples, t_end)
 
     def tick(self, now):
@@ -1392,9 +1411,13 @@ def talk_main(place):
                 send(dict(event="level", level=round(shown[1], 5)))
                 shown[:] = now, 0.0
             return not orders.empty() or now - began > MAX_TALK_SEC
+        opened_at = None
+
         def opened(d):
+            nonlocal opened_at
             if d.get("event") == "open":                # 「始め」からマイクが開くまでの秒（記録の1行に使う）
-                d = dict(d, after=round(time.monotonic() - began, 2))
+                opened_at = time.monotonic()
+                d = dict(d, after=round(opened_at - began, 2))
             send(d)
         before = set(threading.enumerate())
         live = None
@@ -1410,7 +1433,10 @@ def talk_main(place):
             finally:
                 if live:
                     live.stop()                     # 途中の回は待たない
-            send(dict(event="working", full=time.monotonic() - began > MAX_TALK_SEC, why=why))
+            sound = None
+            if opened_at is not None and track.first is not None:
+                sound = round(max(0.0, track.first - opened_at), 2)
+            send(dict(event="working", full=time.monotonic() - began > MAX_TALK_SEC, why=why, sound=sound))
             begin = time.monotonic()
             samples = np.concatenate(track.parts) if track.parts else np.zeros(0, np.int16)
             track.parts = []
@@ -1445,6 +1471,9 @@ def talk_main(place):
         if any(t.is_alive() for t in left):
             write_log(place, "話す係: マイクの片づけが %d 秒で終わらないので、係を作り直す（%s）" % (
                 SHUT_WAIT_SEC, ", ".join(t.name for t in left if t.is_alive())))
+            return 5
+        if track.shut and not track.shut[1]:
+            write_log(place, "話す係: マイクの片づけが最後まで済まなかったので、係を作り直す")
             return 5
 
 
@@ -1502,6 +1531,7 @@ class Desk:
         for f, res, args in ((u.GetForegroundWindow, hs, []), (u.SetForegroundWindow, wt.BOOL, [hs]), (u.ShowWindow, wt.BOOL, [hs, ctypes.c_int]), (u.GetAncestor, hs, [hs, wt.UINT]),
                              (u.GetWindowTextW, ctypes.c_int, [hs, wt.LPWSTR, ctypes.c_int]),
                              (u.GetClassNameW, ctypes.c_int, [hs, wt.LPWSTR, ctypes.c_int]),
+                             (u.GetWindowThreadProcessId, wt.DWORD, [hs, ctypes.POINTER(wt.DWORD)]),
                              (u.GetWindowLongPtrW, ctypes.c_ssize_t, [hs, ctypes.c_int]),
                              (u.SetWindowLongPtrW, ctypes.c_ssize_t, [hs, ctypes.c_int, ctypes.c_ssize_t]),
                              (u.OpenClipboard, wt.BOOL, [hs]), (u.EmptyClipboard, wt.BOOL, []), (u.CloseClipboard, wt.BOOL, []),
@@ -1535,18 +1565,55 @@ class Desk:
         self.u.GetWindowTextW(h, box, 300)
         return box.value
 
-    def can_take(self, h):
-        """文字を入れられそうな窓か（デスクトップやタスクバー・この道具の帯ではないか）。"""
-        if not self.ok or not h or h == self.band:
-            return False
-        box = self.c.create_unicode_buffer(100)
-        self.u.GetClassNameW(h, box, 100)
-        return box.value not in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow")
+    def class_name(self, h):
+        if not self.ok or not h:
+            return None
+        box = self.c.create_unicode_buffer(256)
+        return box.value if self.u.GetClassNameW(h, box, 256) else None
 
-    def bring(self, h):
-        if self.ok and h:
-            self.u.SetForegroundWindow(h)
-            time.sleep(0.15)
+    def kind(self, h, ours=0):
+        if not h:
+            return "なし"
+        if h == ours:
+            return "この道具"
+        if h == self.band:
+            return "帯"
+        name = (self.class_name(h) or "").split("[", 1)[0]
+        return re.sub(r"[^A-Za-z0-9_.:-]", "", name)[:40] or "不明"
+
+    def mark(self, h):
+        from ctypes import wintypes as wt
+        name = self.class_name(h)
+        if not name:
+            return None
+        pid = wt.DWORD()
+        thread = self.u.GetWindowThreadProcessId(h, self.c.byref(pid))
+        return (pid.value, thread, name) if thread and pid.value else None
+
+    def can_take(self, h):
+        if not h or h == self.band:
+            return False
+        name = self.class_name(h)
+        # True＝入れられる／False＝戻せる外れ／None＝読めない
+        return None if name is None else name not in SHELL_KINDS
+
+    def bring(self, h, wait=None, check=None):
+        """頼むのは1回。戻り値がゼロでも、前面が本当に替わったかで決める。"""
+        self.asked = None
+        if not self.ok or not h:
+            return False
+        self.asked = bool(self.u.SetForegroundWindow(h))
+        end = time.monotonic() + (BRING_WAIT_SEC if wait is None else wait)
+        while True:
+            front = self.front()
+            if check and not check(front):
+                return False
+            if front == h:
+                return True
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            time.sleep(min(BRING_STEP_SEC, left))
 
     def unfold(self, h):
         """しまってある窓を出す。前のアプリからカーソルは奪わない。"""
@@ -1663,16 +1730,140 @@ class Desk:
             self.k.SetThreadExecutionState(self.c.c_uint(0x80000001 if on else 0x80000000))
 
 
-def put_text(desk, text, target, ours):
-    """文をコピーし、前面の窓が target のままなら貼る。戻り値: pasted / copied / failed"""
+def window_kind(desk, h, ours):
+    try:
+        return desk.kind(h, ours)
+    except Exception:
+        return "不明"
+
+
+def away(desk, h, ours):
+    """復帰可能な外れは True、通常の窓は False、判別できない窓は None。"""
+    if not h or h == ours or h == desk.band:
+        return True
+    if desk.can_take(h):
+        return False
+    return True if desk.class_name(h) in SHELL_KINDS else None
+
+
+class FrontCheck:
+    """始め・止め・文の各場面で、前面なしの取り直しと復帰待ちの時間を合わせる。"""
+
+    def __init__(self, desk, ours):
+        self.desk, self.ours = desk, ours
+        self.retries, self.end = 5, None
+        self.other = 0
+        self.result = "-"
+        self.why = ""
+
+    def left(self):
+        if self.end is None:
+            self.end = time.monotonic() + BRING_WAIT_SEC
+        return max(0.0, self.end - time.monotonic())
+
+    def read(self, h):
+        while not h and self.retries:
+            left = self.left()
+            if not left:
+                break
+            self.retries -= 1
+            time.sleep(min(BRING_STEP_SEC, left))
+            h = self.desk.front()
+        return h
+
+    def matches(self, target, mark):
+        current = self.desk.mark(target)
+        if not current or not mark:
+            self.why = "取得不能"
+        elif current != mark:
+            self.why = "窓が替わった"
+        elif not self.desk.can_take(target):
+            self.why = "入れられない窓"
+        return not self.why
+
+    def watch(self, h, target):
+        if h != target:
+            state = away(self.desk, h, self.ours)
+            if state is None:
+                self.why = "取得不能"
+            elif not state:
+                self.other = h
+                self.why = "別の窓が前"
+        return not self.why
+
+    def settle(self, h, target, mark):
+        if not self.watch(h, target) or not self.matches(target, mark):
+            return False
+        if h == target:
+            return True
+        # 印の照合中にも別の窓へ移りうる。呼び出す直前にも確かめる。
+        h = self.read(self.desk.front())
+        if not self.watch(h, target) or not self.matches(target, mark):
+            return False
+        if h == target:
+            return True
+        ok = self.desk.bring(target, self.left(), lambda f: self.watch(f, target))
+        if self.why:
+            self.result = "!"
+            return False
+        if not ok:
+            denied = self.desk.asked is False
+            self.result = "×断" if denied else "×時"
+            self.why = "戻せない（断られた）" if denied else "戻せない（時間切れ）"
+            return False
+        self.result = "○"
+        return self.matches(target, mark)
+
+
+def put_text(desk, text, target, ours, note=None):
+    """まとめは従来の4引数。「話す」だけ、止めた時の印と、その後の競合を照合する。"""
+    if note is None:
+        if not desk.copy(text):
+            return "failed"
+        front = desk.front()
+        seen = desk.can_take(front) if target and front != ours else False
+        if target and seen is not None and not seen:
+            desk.bring(target)
+        if not target or desk.front() != target or not desk.can_take(target):
+            return "copied"
+        return "pasted" if desk.ctrl_v() else "copied"
+
+    check = FrontCheck(desk, ours)
+    mark = note.get("mark")
+    try:
+        h = desk.front()
+        if target and not note.get("why") and check.watch(h, target):
+            check.matches(target, mark)
+    except Exception as e:
+        note["error"] = type(e).__name__
+        check.why = "取得不能"
     if not desk.copy(text):
+        note["why"] = "コピーできない"
         return "failed"
-    front = desk.front()
-    if target and (front == ours or not desk.can_take(front)):      # この道具（帯も）やタスクバーが前に来てしまった場合は、元の窓へ戻す
-        desk.bring(target)
-    if not target or desk.front() != target or not desk.can_take(target):
-        return "copied"
-    return "pasted" if desk.ctrl_v() else "copied"
+    try:
+        front = note["front"] = desk.front()
+        if not front or (front != ours and front != desk.band and front != target):
+            note["separated"] = True
+        if note.get("why"):
+            return "copied"
+        if not target:
+            check.why = "入れる先なし"
+        elif not check.why:
+            if check.settle(check.read(front), target, mark) and check.matches(target, mark):
+                h = desk.front()
+                if h == target:
+                    if desk.ctrl_v():
+                        return "pasted"
+                    check.why = "Ctrl+V を送れない"
+                elif check.watch(h, target):
+                    check.why = "前面が外れた"
+    except Exception as e:
+        note["error"] = type(e).__name__
+        check.why = check.why or "例外"
+    finally:
+        if check.why:
+            note.setdefault("why", check.why)
+    return "copied"
 
 
 def summary_order(place, path):
@@ -1819,7 +2010,7 @@ class Band:
         """文字を入れる先の窓がある画面に置く。画面の場所が分からない時は、主の画面の下を広めに空ける。"""
         app, desk = self.app, self.desk
         h = (app.target if app.talk_state == "working" else 0) or app.pick_target()
-        if not desk.can_take(h):                                # F8 の印が動いた一瞬だけ、前の窓が外れて見えることがある
+        if not desk.can_take(h):                                # F9 の印が動いた一瞬だけ、前の窓が外れて見えることがある
             h = app.last_take
         work = desk.work_area(h if desk.can_take(h) else 0)
         if not work:
@@ -1870,11 +2061,14 @@ class App:
         self.work_falls, self.work_again, self.work_note = 0, False, ""
         self.meeting = None
         self.target = self.last_other = self.last_take = 0
+        self.take_at, self.take_mark = -1e9, None
+        self.talk_from, self.target_mark = 0.0, None
+        self.win, self.blocked = {}, ""
         self.pushed = -9.0
         self.closing, self.hold, self.keep_note = False, 0.0, ""
         self.talk_level = 0.0                           # 話す係が最後に送ってきた、声の大きさ
         self.speed = {}                                 # 1回の「話す」の、どこで何秒かかったか（記録の1行に使う）
-        self.push_failed = False                        # F8 の合図を見る所の失敗を、続けて何度も記録に書かない
+        self.push_failed = False                        # F9 の合図を見る所の失敗を、続けて何度も記録に書かない
         self.build()
         self.band = Band(self)
         self.look_last_end()
@@ -1959,7 +2153,7 @@ class App:
         write_log(place, line)
         try:
             os.makedirs(os.path.dirname(place.alive), exist_ok=True)
-            write_json(place.alive, dict(pid=os.getpid(), at=time.strftime("%Y-%m-%d %H:%M:%S"), line=line, boot=booted_at()))
+            write_json(place.alive, dict(hwnd=self.ours, pid=os.getpid(), at=time.strftime("%Y-%m-%d %H:%M:%S"), line=line, boot=booted_at()))
         except OSError as e:
             write_log(place, "窓: 開いている印を置けない " + error_text(e))
 
@@ -2056,11 +2250,97 @@ class App:
         except Exception:
             pass
 
-    def press_talk(self):
+    def remember(self, h, now, active):
+        """通常の窓を採り直す。印が読めなければ以前の窓にも戻らない。"""
+        self.last_other = h
+        self.last_take, self.take_at, self.take_mark = 0, -1e9, None
+        mark = self.desk.mark(h)
+        if mark:
+            self.last_take, self.take_at, self.take_mark = h, now, mark
+        if active:
+            self.target, self.target_mark = self.last_take, mark
+
+    def window_error(self, e):
+        write_log(self.place, "窓: 入れる先の確認で失敗（%s）" % type(e).__name__)
+
+    def choose(self, when, now):
+        check = FrontCheck(self.desk, self.ours)
+        self.win[when] = "不明"
+        try:
+            raw = self.desk.front()
+            self.win[when] = window_kind(self.desk, raw, self.ours)
+            h = check.read(raw)
+            state = away(self.desk, h, self.ours)
+            if state is False:
+                self.remember(h, now, True)
+                if not self.target:
+                    check.why = "取得不能"
+            elif state is None:
+                check.why = "取得不能"
+            else:
+                if when == "始め":
+                    if self.last_take and now - self.take_at > TAKE_BACK_SEC:
+                        self.win["始め戻す"] = "古"
+                    else:
+                        self.target, self.target_mark = self.last_take, self.take_mark
+                elif not self.talk_from and not self.target and self.take_at >= self.talk_from:
+                    self.target, self.target_mark = self.last_take, self.take_mark
+                if self.target:
+                    check.matches(self.target, self.target_mark)
+        except Exception as e:
+            self.window_error(e)
+            self.win[when + "戻す"] = "!"
+            check.why = "取得不能"
+        if check.why:
+            self.target, self.target_mark = 0, None
+            self.last_take, self.take_mark = 0, None
+            self.blocked = check.why
+        elif self.target:
+            self.blocked = ""
+        return check
+
+    def note_start(self, now):
+        self.talk_from = now
+        self.target, self.target_mark = 0, None
+        self.win, self.blocked = {}, ""
+        return self.choose("始め", now)
+
+    def settle(self, when, check):
+        key = when + "戻す"
+        try:
+            raw = self.win[when]
+            h = check.read(self.desk.front())
+            before = window_kind(self.desk, h, self.ours)
+            want = window_kind(self.desk, self.target, self.ours)
+            self.win[when] = raw + ("/" + before if raw != before else "") + "→" + want
+            if when == "始め" and h != self.target:
+                state = away(self.desk, h, self.ours)
+                if state is not True:
+                    self.observe(h, time.monotonic())
+                    return
+            if not self.target:
+                self.win.setdefault(key, "無")
+                return
+            check.settle(h, self.target, self.target_mark)
+            self.win[key] = check.result
+            if when == "止め" and check.why in ("別の窓が前", "取得不能", "窓が替わった", "入れられない窓"):
+                self.blocked = check.why
+            elif when == "始め" and check.other:
+                self.observe(check.other, time.monotonic())
+        except Exception as e:
+            self.window_error(e)
+            self.win[key] = "!"
+            if when == "止め":
+                self.blocked = self.blocked or "例外"
+
+    def press_talk(self, start=None):
         if self.talk_state == "idle":
-            self.order(self.talk, "start")              # 帯を出すより先に、録り始めを頼む（立ち上がりを遅くしない）
+            if start is None:
+                start = self.note_start(time.monotonic())
+            self.order(self.talk, "start")              # 復帰を待たず、帯より先に頼む
             self.speed = {}
             self.set_talk("opening")
+            self.settle("始め", start)
             self.talk_btn.config(text="…")
             self.say("マイクを開いています…")
             write_log(self.place, "話す: 始め")
@@ -2070,59 +2350,64 @@ class App:
             self.band.nudge("「話す」が動きません" if self.talk_state == "dead" else "まだ準備中です")
 
     def watch_push(self):
-        """F8 の合図だけを PUSH_LOOK_MS ごとに見る（押してから気づくまでを短くする）。見直しの全部（refresh）は速く回さない。"""
+        """F9 の合図だけを PUSH_LOOK_MS ごとに見る（押してから気づくまでを短くする）。見直しの全部（refresh）は速く回さない。"""
         try:
             self.look_push()
             self.push_failed = False
         except Exception:
             if not self.push_failed:                # 続けて失敗しても、記録には1回だけ
-                write_log(self.place, "窓: F8 の合図を見る所で失敗\n" + traceback.format_exc())
+                write_log(self.place, "窓: F9 の合図を見る所で失敗\n" + traceback.format_exc())
             self.push_failed = True
         if not self.closing:
             self.root.after(PUSH_LOOK_MS, self.watch_push)
 
     def look_push(self):
-        """F8 の合図があれば、消してから動く。消せない時は動かない（消せるまで何度も始まるのを防ぐ）。"""
+        """F9 の合図があれば、消してから動く。消せない時は動かない（消せるまで何度も始まるのを防ぐ）。"""
         try:
             at = os.path.getmtime(self.place.push)
         except OSError:                             # ふだんは「合図が無い」
             return
-        woke = None
+        woke, lent = None, ""
         try:
             with open(self.place.push, encoding="ascii") as f:
-                woke = float(f.read(40))            # 合図を置いたプロセスが動き始めた時刻（無い・読めない時は測らない）
+                parts = f.read(40).split()
+                woke = float(parts[0]) if parts else None
+                lent = {"1": "○", "0": "×"}.get(parts[1] if len(parts) > 1 else "", "")
         except (OSError, ValueError):
             pass
         try:
             os.remove(self.place.push)
         except OSError:                             # 消せない時も、ほかの仕事は止めない
             return
-        self.push_talk(time.time() - at, woke)
+        self.push_talk(time.time() - at, woke, lent)
 
-    def push_talk(self, age=0.0, woke=None):
-        """F8 の印から来た合図。「話す」を押したのと同じにする。押しっぱなしで続けて来た分は1回と数える。"""
+    def push_talk(self, age=0.0, woke=None, lent=""):
+        """F9 の印から来た合図。「話す」を押したのと同じにする。押しっぱなしで続けて来た分は1回と数える。"""
         now = time.monotonic()
         before, self.pushed = self.pushed, now
         if now - before < PUSH_GAP_SEC:
             return
         lag = time.time() - woke if woke else None  # 合図のための Python が動き始めてから、窓が気づくまで
         if self.talk_state == "recording":
-            h = self.pick_target()                  # 印を動かした一瞬だけ、前の窓が外れて見えることがある
-            self.stop_talk(h if self.desk.can_take(h) else self.last_take)
+            self.stop_talk()
+            self.win["権利止め"] = lent
             self.speed["stop_lag"] = lag
         elif age < PUSH_OLD_SEC:
+            idle = self.talk_state == "idle"
+            start = self.note_start(now) if idle else None
             if self.root.state() == "iconic" and not self.desk.unfold(self.ours):
                 self.root.deiconify()               # しまってあっても、録っているのが見えるようにする
-            idle = self.talk_state == "idle"
-            self.press_talk()
+            self.press_talk(start)
             if idle:
                 self.speed["start_lag"] = lag
+                self.win["権利始め"] = lent
 
-    def stop_talk(self, target=None):
-        self.target = self.pick_target() if target is None else target
+    def stop_talk(self):
+        check = self.choose("止め", time.monotonic())
         self.order(self.talk, "stop")
         self.speed["stop"] = time.monotonic()
         self.set_talk("working")
+        self.settle("止め", check)
         self.talk_btn.config(state="disabled", text="…")
         self.say("文字にしています…")
         write_log(self.place, "話す: 止めた（%.1f秒）" % (time.monotonic() - self.talk_begin))
@@ -2135,10 +2420,27 @@ class App:
             now = time.monotonic() if arrived is None else arrived
             num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) < 1e7
             two = lambda v: "%.2f" % max(0.0, v) if num(v) else "-"
-            write_log(self.place, "話す: 秒 合図→窓 始め %s 止め %s・始め→マイク %s・止め→文 %s・貼る %s・先に文字 %s" % (
+            took = sp.get("took")
+            if not isinstance(took, (list, tuple)) or len(took) != 3:
+                took = (None, None, None)
+            write_log(self.place, "話す: 秒 合図→窓 始め %s 止め %s・始め→マイク %s・止め→文 %s・貼る %s・先に文字 %s"
+                      "・内訳 印 %s 準備 %s 開く %s 最初の音 %s" % (
                 two(sp.get("start_lag")), two(sp.get("stop_lag")), two(sp.get("mic")),
                 two(now - sp["stop"] if num(sp.get("stop")) else None), two(paste),
-                "%d%%" % round(100 * min(1.0, max(0.0, known))) if num(known) else "-"))
+                "%d%%" % round(100 * min(1.0, max(0.0, known))) if num(known) else "-",
+                two(took[0]), two(took[1]), two(took[2]), two(sp.get("sound"))))
+        except Exception:
+            pass
+        self.log_window()
+
+    def log_window(self):
+        w, self.win = self.win, {}
+        self.target, self.target_mark = 0, None
+        self.blocked = ""
+        try:
+            fields = ("始め", "始め戻す", "止め", "止め戻す", "文", "理由", "権利始め", "権利止め")
+            write_log(self.place, "話す: 窓 始め %s %s・止め %s %s・文 %s %s・権利 %s/%s" %
+                      tuple(w.get(k) or "-" for k in fields))
         except Exception:
             pass
 
@@ -2152,6 +2454,8 @@ class App:
 
     def talk_event(self, d):
         kind = d["event"]
+        if kind == "working" and self.talk_state in ("recording", "working"):
+            self.speed["sound"] = d.get("sound")
         if kind == "ready":
             self.live_on = bool(d.get("live"))
             self.talk_idle("準備ができました。さっきの1回は入っていません。もう一度押してください" if self.talk_lost
@@ -2160,6 +2464,7 @@ class App:
         elif kind == "open":
             self.talk_level = 0.0
             self.speed["mic"] = d.get("after")                             # 話す係が測った「始め」からマイクが開くまで
+            self.speed["took"] = d.get("took")
             self.set_talk("recording")
             self.talk_begin = self.talk_since
             self.talk_btn.config(text="終わる")
@@ -2171,7 +2476,8 @@ class App:
         elif kind == "level":
             self.talk_level = d["level"]                                   # 最後の値だけを使う（描くのは tick で1回）
         elif kind == "working" and self.talk_state == "recording":      # 長すぎる・マイクが替わった時は、自動で止まる
-            self.target = 0
+            self.target, self.target_mark = 0, None
+            self.blocked = "自動停止"
             self.speed["stop"] = time.monotonic()
             self.set_talk("working")
             self.talk_btn.config(state="disabled", text="…")
@@ -2185,12 +2491,26 @@ class App:
                 self.talk_idle("声が入っていませんでした", "声が入っていませんでした")
                 return
             began = time.monotonic()
+            note = dict(mark=self.target_mark)
+            if self.blocked:
+                note["why"] = self.blocked
+            try:
+                got = put_text(self.desk, d["text"], self.target, self.ours, note)
+            except Exception as e:
+                write_log(self.place, "窓: 文を入れる所で失敗（%s）\n%s" %
+                          (type(e).__name__, "".join(traceback.format_tb(e.__traceback__))))
+                got, note["why"] = "failed", "例外"
+            self.win["理由"] = note.get("why")
+            if note.get("separated") and got != "pasted":
+                self.take_at = -1e9
+            if note.get("error"):
+                write_log(self.place, "窓: 入れる先の確認で失敗（%s）" % note["error"])
+            if "front" in note:
+                self.win["文"] = window_kind(self.desk, note["front"], self.ours)
             try:
                 self.last.config(text="直前: " + short(d["text"], 90))
-                got = put_text(self.desk, d["text"], self.target, self.ours)
-            except Exception:                       # 貼れなくても、次の1回は使えるようにする
-                write_log(self.place, "窓: 文を入れる所で失敗\n" + traceback.format_exc())
-                got = "failed"
+            except Exception as e:
+                write_log(self.place, "窓: 直前の表示で失敗（%s）" % type(e).__name__)
             write_log(self.place, "話す: %s（%s秒の音・%s秒で文字にした）" % (got, d.get("sec"), d.get("took")))
             self.log_speed(time.monotonic() - began, d.get("known"), arrived)
             self.talk_idle({"pasted": "入れました（%.1f秒）。読んでから送ってください" % d["took"],
@@ -2383,6 +2703,39 @@ class App:
         if not self.closing:
             self.root.after(100, self.tick)
 
+    def observe(self, h, now):
+        """録音中の選び直しは採用する。止めた後の競合は、その回が終わるまで消さない。"""
+        active = self.talk_state in ("opening", "recording")
+        working = self.talk_state == "working"
+        if h and (h == self.ours or self.is_band(h)):
+            if self.last_take and self.last_other == self.last_take and now - self.take_at <= TAKE_BACK_SEC:
+                self.take_at = now
+            return
+        if not h:
+            return
+        self.last_other = h
+        state = away(self.desk, h, self.ours)
+        if state is True:
+            return
+        if working and self.target and not self.blocked:
+            if state is None:
+                self.blocked = "取得不能"
+            elif h != self.target:
+                self.blocked = "別の窓が前"
+        if state is None:
+            self.last_take, self.take_mark = 0, None
+            if active:
+                self.target, self.target_mark = 0, None
+        else:
+            self.remember(h, now, active)
+            if working and h == self.target and not self.blocked:
+                if not self.take_mark:
+                    self.blocked = "取得不能"
+                elif self.take_mark != self.target_mark:
+                    self.blocked = "窓が替わった"
+        if active:
+            self.blocked = "" if self.target else "取得不能"
+
     def refresh(self):
         now = time.monotonic()
         wait = {"loading": LOAD_WAIT_SEC, "opening": OPEN_WAIT_SEC,     # 遅い認識モデル（small・turbo）の長い声でも待つ
@@ -2398,11 +2751,13 @@ class App:
             self.root.lift()
         self.look_push()
         self.ours = self.desk.never_active(self.root.winfo_id())    # 窓が作り直されても効くように、毎回確かめる
-        h = self.desk.front()
-        if h and h != self.ours and not self.is_band(h):
-            self.last_other = h
-            if self.desk.can_take(h):
-                self.last_take = h
+        try:
+            self.observe(self.desk.front(), now)
+        except Exception as e:
+            self.window_error(e)
+            self.last_take, self.take_mark = 0, None
+            if self.talk_state in ("opening", "recording", "working"):
+                self.target, self.target_mark, self.blocked = 0, None, "取得不能"
         target = self.target if self.talk_state == "working" else self.pick_target()
         name = self.desk.name(target) if self.desk.can_take(target) else ""
         self.where.config(text="入れる先: " + (short(name, 40) or "（なし。コピーだけします）"))
@@ -2526,19 +2881,47 @@ def window_main(place):
             lock.close()
 
 
+def lend_front(place):
+    """合図を置く前に、開いている窓の持ち主にだけ前面変更の許可を渡す。"""
+    try:
+        if not WINDOWS:
+            return ""
+        d = read_json(place.alive, {})
+        pid, h = d["pid"], d["hwnd"]
+        if type(pid) is not int or not 0 < pid < 0xffffffff or type(h) is not int or h <= 0:
+            return ""
+        import ctypes
+        from ctypes import wintypes as wt
+        if h >= 1 << (8 * ctypes.sizeof(ctypes.c_void_p)):
+            return ""
+        u = ctypes.WinDLL("user32")
+        u.GetWindowThreadProcessId.restype = wt.DWORD
+        u.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.DWORD)]
+        u.AllowSetForegroundWindow.restype = wt.BOOL
+        u.AllowSetForegroundWindow.argtypes = [wt.DWORD]
+        own = wt.DWORD(0)
+        if not u.GetWindowThreadProcessId(h, ctypes.byref(own)) or own.value != pid:
+            return ""
+        return "1" if u.AllowSetForegroundWindow(pid) else "0"
+    except Exception:
+        return ""
+
+
+
 def push_main(place):
-    """F8 の印から動く。開いている窓に「話す」の合図を置いて、すぐ終わる。窓が無ければ開く（その回は話し始めない）。
+    """F9 の印から動く。開いている窓に「話す」の合図を置いて、すぐ終わる。窓が無ければ開く（その回は話し始めない）。
 
     合図には、このプロセスが動き始めた時刻を書く（窓が気づくまでの秒を記録に残すため。読めなくても合図としては効く）。
     合図を置くのに要らない仕事（落ちた時の記録の仕込み）は、窓になる時だけ行う。
     """
     lock = only_one(place)
     if lock is None:
+        lent = lend_front(place)
         try:
             with open(place.push, "w", encoding="ascii") as f:
-                f.write("%.3f" % WOKE)
+                f.write("%.3f" % WOKE + (" " + lent if lent else ""))
         except OSError as e:                            # 窓がちょうど合図を消している最中など。次に押せば届く
-            write_log(place, "F8: 合図を置けない " + error_text(e))
+            write_log(place, "F9: 合図を置けない " + error_text(e))
             return 1
         return 0
     lock.close()
@@ -2568,7 +2951,7 @@ def desktop_folder():
 
 
 def make_shortcut(path, target, args, folder, note, key=0):
-    """Windows の標準の仕組み（IShellLink）で起動の印を作る。key は印に付けるショートカットキー（F8 = 0x77）。"""
+    """Windows の標準の仕組み（IShellLink）で起動の印を作る。key は印に付けるショートカットキー（F9 = 0x78）。"""
     import ctypes
     import uuid
     ole = ctypes.OleDLL("ole32")
@@ -2667,14 +3050,14 @@ def setup_main(root):
         return 0
     silent = os.path.join(os.path.dirname(place.python), "pythonw.exe")
     runner = silent if os.path.exists(silent) else place.python
-    for name, more, key, note in ((TITLE, "", 0, TITLE), (TALK_LINK, " --push", TALK_KEY, "F8 で話し始め、もう一度 F8 で終わる")):
+    for name, more, key, note in ((TITLE, "", 0, TITLE), (TALK_LINK, " --push", TALK_KEY, "F9 で話し始め、もう一度 F9 で終わる")):
         try:
             link = os.path.join(desktop_folder(), name + ".lnk")
             if os.path.exists(link):
                 print("○ 前からある印を使います: " + link)
             else:
                 make_shortcut(link, runner, '"%s"%s' % (tool, more), place.base, note, key)
-                print("○ デスクトップに印を作りました: " + link + ("（F8 でも動く）" if key else ""))
+                print("○ デスクトップに印を作りました: " + link + ("（F9 でも動く）" if key else ""))
         except Exception as e:
             print("× デスクトップの印は作れませんでした（%s）" % error_text(e))
             print('  ターミナルで動かす時は  & "%s" "%s"%s' % (runner, tool, more))
@@ -2691,7 +3074,7 @@ def main():
     here = os.path.dirname(THIS)
     os.environ["HF_HUB_OFFLINE"] = "1"
     place = Place(here)
-    if sys.argv[1:] == ["--push"]:                  # F8 の印。合図を置くまでに、要らない読み込み（argparse）をしない
+    if sys.argv[1:] == ["--push"]:                  # F9 の印。合図を置くまでに、要らない読み込み（argparse）をしない
         return push_main(place)
     import argparse
     ap = argparse.ArgumentParser(description="声を文字にする小さな窓")
@@ -2733,4 +3116,4 @@ if __name__ == "__main__":
         if stream:
             stream.flush()
     os._exit(code or 0)         # 音の部品が閉じる所で固まっても、ここで終わる
-# sha256: b114fd5ed5ae5539d32ea12ecb25cc960c5ee61783c80278ff1ba675c7fd0e54
+# sha256: eb1874e321b6ac2f5cd5b224808dd329899bebc4692190ef78303a3700d58303
