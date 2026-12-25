@@ -7,10 +7,12 @@
 何が届くか見る: 窓のボタンを押してから、マウスのボタンを押す。Windows に何として届いたかが窓に出る（割り当ては止まる）。
 割り当て: tools\\mouse\\mouse_map.txt に「戻る = F8」のように書き、窓の「読み直す」を押す。
   「戻る+上 = Ctrl+C」と書くと、戻るを押したままボールを上に動かした時に送る（向きは上・下・左・右）。
+  向きの割り当てがあるボタンを押している間は、カーソルを止める（押してから3秒たてば、押したままでも動き出す）。
+  止めたくなければ「カーソル = 動かす」と書く。
 止める: 窓の「切」を押すか、窓を閉じる。閉じれば全部止まり、マウスは元の動きに戻る。
 
 この道具が見るのは、マウスのボタン（戻る・進む・中ボタン・ホイールの左右）と、戻る・進む・中ボタンを押している間の動きだけ。
-カーソルの動きは止めない。キー操作は見ない。
+カーソルを動かしたり閉じ込めたりはしない（止めるのは、届いた動きを通さないことだけ）。キー操作は見ない。
 押された内容も動いた位置も、どこにも残さない（失敗の言葉だけを tools\\mouse\\mouse_tool.log に書く）。通信しない。
 """
 import argparse
@@ -59,7 +61,11 @@ THIS = os.path.abspath(__file__)
 TILT_GAP_SEC = 0.4              # ホイールを倒したままの間は合図が続けて来る。これより短い間に来た分は、同じ1回とみなす
 MARK = 0x4D6F4D69               # この道具が送ったキーと、送り直したボタンに付ける印（dwExtraInfo）
 # 40 は、ボタンを押す時の手の揺れ（数ピクセル）より十分大きく、ボールをひと転がしで届く長さ。合わなければ mouse_map.txt で変える
-DISTANCE, DISTANCE_MIN, DISTANCE_MAX = 40, 10, 400   # 押した位置から縦か横にこのピクセル数を超えたら「動かした」とみなす
+DISTANCE, DISTANCE_MIN, DISTANCE_MAX = 40, 10, 400   # 押してから動いた量が、縦か横にこのピクセル数を超えたら「動かした」とみなす
+# 押したままボールを動かして離すのは、ふつう1秒もかからない。3 は、ゆっくり動かしても足りる長さで、
+# 離した合図を取りこぼした時にカーソルが止まったままの長さ（最長）としても、待てる長さ
+HOLD_SEC = 3.0                  # 押してからこの秒数を過ぎた押しは捨てる（カーソルを止めない・キーも送らない）
+CURSOR_WORDS = {"止める": True, "動かす": False}                            # 「カーソル = 止める／動かす」
 
 # ---- Windows の決まりの値（Microsoft の説明のとおり） ----
 WH_MOUSE_LL = 14
@@ -153,10 +159,13 @@ MAP_TEMPLATE = """# Mouse mini の割り当て（マウスのボタン → 送�
 #   1行に「ボタン+向き = 送るキー」。ボタンは 戻る・進む・中ボタン、向きは 上・下・左・右（up・down・left・right も可）
 #   1回押している間に送るのは1回だけ。動かさずに離すと、そのボタンだけの割り当て（無ければ、ふだんの1回押し）になる
 #   「動かす距離 = 60」で、どれだけ動かしたら効くかを変えられる（10〜400 の整数・書かなければ 40）
+#   向きの行があるボタンを押している間は、カーソルを止める（押してから3秒たつと、押したままでも動き出す）
+#   止めたくない時は「カーソル = 動かす」と書く（書かなければ「カーソル = 止める」と同じ）
 # ボールの例（# を外すと効く）:
 #   戻る+上 = Ctrl+C
 #   戻る+下 = Ctrl+V
 #   動かす距離 = 60
+#   カーソル = 動かす
 # 例（先頭の # を取ると効く）:
 #   戻る = F8
 #   進む = Ctrl+Shift+P
@@ -206,10 +215,10 @@ def name_of(key):
     return BUTTONS[key][0] if isinstance(key, str) else BUTTONS[key[0]][0] + "+" + DIRS[key[1]]
 
 
-def parse_all(text):
-    """割り当ての中身を読む。({ボタン か (ボタン, 向き): (キー, 書いた文字)}, 動かす距離, [(行番号, 理由)]) を返す。
-    読めない行はその行だけ使わない。"""
-    mapping, distance, errors = {}, None, []
+def parse_full(text):
+    """割り当ての中身を読む。({ボタン か (ボタン, 向き): (キー, 書いた文字)}, 動かす距離, カーソルを止めるか, [(行番号, 理由)])
+    を返す。読めない行はその行だけ使わない。"""
+    mapping, distance, freeze, errors = {}, None, None, []
     for no, line in enumerate(text.splitlines(), 1):
         body = line.split("#", 1)[0].strip()
         if not body:
@@ -218,6 +227,15 @@ def parse_all(text):
             errors.append((no, "「ボタン = キー」の形でない"))
             continue
         left, right = (s.strip() for s in body.split("=", 1))
+        if left.replace(" ", "").replace("　", "") == "カーソル":
+            word = right.replace(" ", "").replace("　", "")
+            if freeze is not None:
+                errors.append((no, "カーソル は前の行でも決めている（この行は使わない）"))
+            elif word not in CURSOR_WORDS:
+                errors.append((no, "カーソル は「止める」か「動かす」で書く（書かなければ 止める）"))
+            else:
+                freeze = CURSOR_WORDS[word]
+            continue
         if left.replace(" ", "").replace("　", "") == "動かす距離":
             if distance is not None:
                 errors.append((no, "動かす距離 は前の行でも決めている（この行は使わない）"))
@@ -233,7 +251,13 @@ def parse_all(text):
             mapping[key] = (parse_keys(right), right)
         except ValueError as e:
             errors.append((no, str(e)))
-    return mapping, distance or DISTANCE, errors
+    return mapping, distance or DISTANCE, freeze is not False, errors
+
+
+def parse_all(text):
+    """割り当て・動かす距離・読めない行を返す。(割り当て, 動かす距離, [(行番号, 理由)])"""
+    mapping, distance, _, errors = parse_full(text)
+    return mapping, distance, errors
 
 
 def parse_map(text):
@@ -274,11 +298,12 @@ def way_of(dx, dy, distance):
 
 
 class Press:
-    """押している途中の1つのボタン。位置はここ（メモリの中）だけに置き、離したら消える。"""
-    __slots__ = ("x", "y", "single", "ways", "done")
+    """押している途中の1つのボタン。動いた量はここ（メモリの中）だけに置き、離したら消える。"""
+    __slots__ = ("dx", "dy", "since", "single", "ways", "done")
 
-    def __init__(self, pt, single, ways):
-        self.x, self.y = pt
+    def __init__(self, since, single, ways):
+        self.dx = self.dy = 0   # 押してから動いた量の足し合わせ
+        self.since = since      # 押した時刻（time.monotonic の秒）
         self.single = single    # 動かさずに離した時に送るキー（None = 元の1回押しを送り直す）
         self.ways = ways        # {向き: キー}。見るモードで押した物は None
         self.done = False       # この1回押しでは、もう何も送らない
@@ -291,9 +316,11 @@ class Router:
         self.mapping = {}       # 窓の側から丸ごと差し替える
         self.distance = DISTANCE
         self.look = False
+        self.freeze = True      # 向きの割り当てがあるボタンを押している間、カーソルを止めるか（「カーソル = 動かす」で偽）
         self.active = False     # 偽の間は（離した時の後始末のほかは）全部通す。外す前に偽にする
         self.held = set()       # 押した時に止めたボタン（離した時も止める）
         self.press = {}         # 押している途中のボタン（押した順）。空の間は、動きを見ない
+        self.at = (0, 0)        # 今カーソルがある所（押した時の位置から始め、動きを通した時だけ進める）
         self.last_tilt = {}
 
     def reset(self):
@@ -309,9 +336,10 @@ class Router:
         送るキーが None の時は、元のボタンの1回押しを送り直す。"""
         press = self.press
         made = flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) or extra == MARK   # 作られた合図（この道具やほかのソフトが送った物）
-        if msg == WM_MOUSEMOVE:                                         # 動きは、どんな時も止めない
-            fire, seen = (None, None) if made or not press else self.moved(press, pt)
-            return False, fire, seen
+        if press:
+            self.expire(press, now)
+        if msg == WM_MOUSEMOVE:
+            return self.moved(press, pt, made) if press else (False, None, None)
         button, phase = which(msg, data)
         if not button:
             return False, None, None
@@ -333,11 +361,13 @@ class Router:
             if live:
                 ways = {w: mapping[button, w][0] for w in DIRS if (button, w) in mapping}
                 if ways:                                                # 向きの割り当てがある: 止めて、動くか離すまで待つ
-                    press[button] = Press(pt, hit[0] if hit else None, ways)
+                    self.shift(press, pt)
+                    press[button] = Press(now, hit[0] if hit else None, ways)
                     self.held.add(button)
                     return True, None, None
             elif self.active:
-                press[button] = Press(pt, None, None)                   # 見るモード: 通したまま、動きだけ見る
+                self.shift(press, pt)
+                press[button] = Press(now, None, None)                  # 見るモード: 通したまま、動きだけ見る
         if not hit:
             if phase == "down" and not made:
                 self.held.discard(button)                               # 押したのを通す時は、離したのも通す（古い印を残さない）
@@ -349,21 +379,50 @@ class Router:
         self.last_tilt[button] = now
         return True, ((button, hit[0]) if fire else None), None
 
-    def moved(self, press, pt):
-        """押している間に動いた。(送る, 見えた)。2つ押している時は、後に押したほうだけに効く。"""
+    def expire(self, press, now):
+        """押してから HOLD_SEC を過ぎた押しを捨てる（もう止めない・送らない）。時刻がおかしい時も捨てる。
+        時刻を引けない（None など）時は例外になり、呼び返しの側で全部を捨てて通す。"""
+        old = [b for b, p in press.items() if not 0 <= now - p.since <= HOLD_SEC]
+        for b in old:
+            press.pop(b, None)                                          # 窓の糸が丸ごと替えた後でも、替わった先は触らない
+
+    def shift(self, press, pt):
+        """ボタンを押した時の位置を「今カーソルがある所」にする。先に押しているボタンがあれば、その差も動いた量に足す
+        （ボタンの合図の位置はカーソルのある所なので、ふつうは差が無い）。"""
+        if press:
+            for q in press.values():
+                q.dx += pt[0] - self.at[0]
+                q.dy += pt[1] - self.at[1]
+        self.at = pt
+
+    def moved(self, press, pt, made):
+        """押している間に動いた。(止める, 送る, 見えた)。2つ押している時は、後に押したほうだけに効く。
+        止めた動きの後は、カーソルは止まった所に居るので、届く位置は「止まった所＋今回の動き」になる見込み。
+        通した動きの後は、カーソルはその位置へ進む。どちらでも「今カーソルがある所」からの差を足せば、押してからの動きになる。"""
+        if made:                                                        # 作られた動き（ほかのソフトが動かした等）は通す。カーソルはそこへ進むので、
+            self.shift(press, pt)                                       # 差は1回だけ足し、ここでは判定もキーもしない（版 29f6bf と同じ数え方）
+            return False, None, None
+        step = pt[0] - self.at[0], pt[1] - self.at[1]
+        hold = (self.freeze and self.active and not self.look
+                and any(q.ways is not None for q in press.values()))     # 向きの割り当てがあるボタンを押している間だけ止める
+        if not hold:
+            self.at = pt                                                # 通すので、カーソルはここへ進む
+        for q in press.values():
+            q.dx += step[0]
+            q.dy += step[1]
         button = next(reversed(press))
         p = press[button]
         if p.done:
-            return None, None
-        way = way_of(pt[0] - p.x, pt[1] - p.y, self.distance)
+            return hold, None, None
+        way = way_of(p.dx, p.dy, self.distance)
         if not way:
-            return None, None
+            return hold, None, None
         for q in press.values():
             q.done = True                                               # 1回の動きで送るのは1回だけ。割り当ての無い向きでも使い終わり
         if p.ways is None:
-            return None, ((button, way) if self.look and self.active else None)
+            return hold, None, ((button, way) if self.look and self.active else None)
         keys = p.ways.get(way)
-        return (((button, way), keys) if keys and self.active and not self.look else None), None
+        return hold, (((button, way), keys) if keys and self.active and not self.look else None), None
 
 
 class Watch:
@@ -377,6 +436,7 @@ class Watch:
         self.cancel = False     # 止める合図が、見張りを入れ終わる前に来た時の印
         self.stuck = False      # 外すのに失敗した印
         self.ready = threading.Event()
+        self.clock = time.monotonic                                     # 時計（試しでは差し替える）。引けない時は例外になり、通す
         self.c_proc = api.make_proc(self.proc)                          # 呼び返しの入れ物。消えないように持っておく
 
     def proc(self, code, wparam, lparam):
@@ -385,7 +445,7 @@ class Watch:
             if code >= 0 and (wparam != WM_MOUSEMOVE or self.router.press):   # 押している途中でなければ、動きは何も見ずに通す
                 data, flags, extra = self.api.read(lparam)
                 pt = self.api.point(lparam) if wparam in (WM_MOUSEMOVE, WM_XBUTTONDOWN, WM_MBUTTONDOWN) else (0, 0)
-                block, fire, seen = self.router.judge(wparam, data, flags, extra, time.monotonic(), pt)
+                block, fire, seen = self.router.judge(wparam, data, flags, extra, self.clock(), pt)
                 if fire:
                     self.fire(fire)
                 if seen:
@@ -474,7 +534,7 @@ class Control:
         self.notes = notes if notes is not None else queue.Queue()      # 窓に出す知らせ（窓の糸が読む）
         self.router = Router()
         self.on, self.look = True, False
-        self.mapping, self.distance, self.errors = {}, DISTANCE, []
+        self.mapping, self.distance, self.freeze, self.errors = {}, DISTANCE, True, []
         self.jobs = queue.Queue()
         self.watch = Watch(api, self.router, self.jobs.put_nowait, lambda s: self.notes.put_nowait(("seen", s)))
         self.sender = threading.Thread(target=self._send_loop, name="mouse-send", daemon=True)
@@ -504,10 +564,10 @@ class Control:
             with open(self.map_path, encoding="utf-8-sig") as f:
                 text = f.read()
         except (OSError, UnicodeDecodeError) as e:
-            self.mapping, self.distance, self.errors = {}, DISTANCE, [(0, "割り当てのファイルを読めない（%s）" % e)]
+            self.mapping, self.distance, self.freeze, self.errors = {}, DISTANCE, True, [(0, "割り当てのファイルを読めない（%s）" % e)]
         else:
-            self.mapping, self.distance, self.errors = parse_all(text)
-        self.router.mapping, self.router.distance = dict(self.mapping), self.distance
+            self.mapping, self.distance, self.freeze, self.errors = parse_full(text)
+        self.router.mapping, self.router.distance, self.router.freeze = dict(self.mapping), self.distance, self.freeze
         return self.apply(restart=True)
 
     def set_on(self, on):
@@ -1090,16 +1150,34 @@ def dry_run():
         r.mapping, r.distance, e = parse_all("戻る = F8\n戻る+上 = Ctrl+C\n進む＋右 = F9\n動かす距離 = 60\nホイール左+上 = F7\n")
         assert r.distance == 60 and [n for n, _ in e] == [5], (r.distance, e)
         assert r.judge(WM_XBUTTONDOWN, 1 << 16, 0, 0, 0, (500, 500)) == (True, None, None)
-        assert r.judge(WM_MOUSEMOVE, 0, 0, 0, 0, (500, 440)) == (False, None, None)
-        assert r.judge(WM_MOUSEMOVE, 0, 0, 0, 0, (510, 439)) == (False, (("back", "up"), (0x11, 0x43)), None)
-        assert r.judge(WM_MOUSEMOVE, 0, 0, 0, 0, (510, 300)) == (False, None, None)
+        assert r.judge(WM_MOUSEMOVE, 0, 0, 0, 0, (500, 470)) == (True, None, None)      # 止める。届く位置は止まった所＋今回の動き
+        assert r.judge(WM_MOUSEMOVE, 0, 0, 0, 0, (505, 469)) == (True, (("back", "up"), (0x11, 0x43)), None)
+        assert r.judge(WM_MOUSEMOVE, 0, 0, 0, 0, (500, 300)) == (True, None, None)      # 送った後も離すまで止める
         assert r.judge(WM_XBUTTONUP, 1 << 16, 0, 0, 0) == (True, None, None)
+        assert r.judge(WM_MOUSEMOVE, 0, 0, 0, 0, (500, 300)) == (False, None, None)     # 離したら通す
         r.judge(WM_XBUTTONDOWN, 1 << 16, 0, 0, 0, (0, 0))
         assert r.judge(WM_XBUTTONUP, 1 << 16, 0, 0, 0) == (True, ("back", (0x77,)), None)
         r.judge(WM_XBUTTONDOWN, 2 << 16, 0, 0, 0, (0, 0))
         assert r.judge(WM_XBUTTONUP, 2 << 16, 0, 0, 0) == (True, ("forward", None), None)
-        return "戻る+上=1回だけCtrl+C・動かさず離す=F8・単独の割り当てなし=1回押しを送り直す・動きは止めない"
+        return "戻る+上=1回だけCtrl+C・動かさず離す=F8・単独の割り当てなし=1回押しを送り直す・押している間はカーソルを止める"
     check("押しながらボールを動かす判定", ball)
+
+    def hold_limit():
+        r = Router()
+        r.active = True
+        r.mapping = parse_map("戻る+上 = Ctrl+C\n中ボタン = F8\n")[0]
+        assert r.judge(WM_XBUTTONDOWN, 1 << 16, 0, 0, 10.0, (500, 500)) == (True, None, None)
+        assert r.judge(WM_MOUSEMOVE, 0, 0, 0, 10.0 + HOLD_SEC, (500, 499)) == (True, None, None)
+        assert r.judge(WM_MOUSEMOVE, 0, 0, 0, 10.01 + HOLD_SEC, (500, 300)) == (False, None, None)   # 離した合図が来なくても
+        assert r.press == {}
+        assert r.judge(WM_MBUTTONDOWN, 0, 0, 0, 20.0, (0, 0)) == (True, ("middle", (0x77,)), None)
+        assert r.judge(WM_MOUSEMOVE, 0, 0, 0, 20.0, (0, 300)) == (False, None, None)    # 向きの無いボタンでは止めない
+        r.mapping, _, r.freeze, e = parse_full("戻る+上 = Ctrl+C\nカーソル = 動かす\n")
+        assert r.freeze is False and not e, e
+        r.judge(WM_XBUTTONDOWN, 1 << 16, 0, 0, 30.0, (500, 500))
+        assert r.judge(WM_MOUSEMOVE, 0, 0, 0, 30.0, (500, 400)) == (False, (("back", "up"), (0x11, 0x43)), None)
+        return "止めるのは押してから%g秒まで・その後は通してキーも送らない・中ボタン=F8では止めない・「カーソル = 動かす」で止めない" % HOLD_SEC
+    check("カーソルを止める長さ", hold_limit)
 
     def watching():
         api = ShamApi()
@@ -1169,4 +1247,4 @@ if __name__ == "__main__":
         if stream:
             stream.flush()
     os._exit(code or 0)
-# sha256: 29f6bf818ddb1b827f01589da0da69750d0125ae0fecd98304ef3fcb311effc9
+# sha256: 44311a9c2d8584628fdb51ee85b21cc149c63bc48ae32184c88b18c3c83d6008

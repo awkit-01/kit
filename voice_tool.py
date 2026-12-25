@@ -6,7 +6,8 @@
   → tools\\voice に自分を置き、デスクトップに起動の印を作って、窓を開く。次からは印を押すだけ。
 
 話す: 文字を入れたい所を押しておき、「話す」を押して話し、もう一度押す。数秒で文字が入る（送信はしない）。
-      話している間は、途中の文字が窓に出る（見るだけ。入るのは、止めた後にもう一度全体を文字にした物）。
+      話している間は、途中の文字が窓に出る（見るだけ。入るのは止めた後の文。話している間に文字にした所は使い回し、
+      止めた後は残りの分だけを文字にするので、長く話しても待ちが短い）。
       重い時は tools\\voice\\settings.json に {"live": false} と書くと、途中の文字を出さない。
       画面の下の中央にも、話している間だけ「準備中」「入力中」の帯が出る（{"band": false} と書くと出さない）。
 F8:   「話す」を押すのと同じ。デスクトップの印「VoiceOn 話す」に、Windows の標準のショートカットキーとして付けてある
@@ -15,7 +16,8 @@ F8:   「話す」を押すのと同じ。デスクトップの印「VoiceOn 話
 
 この道具は通信しない。キー操作を見張らない。文字を入れる時だけ、Ctrl+V を1回代わりに押す。
 """
-import argparse
+import time
+WOKE = time.time()      # このプロセスが動き始めた時刻。F8 の合図に書き、窓が気づくまでの秒を記録に残す（ほかの読み込みより先に取る）
 import datetime
 import faulthandler
 import hashlib
@@ -27,7 +29,6 @@ import shutil
 import subprocess
 import sys
 import threading
-import time
 import traceback
 import unicodedata
 
@@ -339,6 +340,7 @@ def read_pcm(path):
 
 # ==== 共通2 文字にする ここから（voice_check.py とほぼ同じ中身） ====
 # 違う所: voiced_sec（声の秒の数え方）は、真っさらな 0 だけの区切りを除いて数える。
+#         dictate は、話している間に文字にした区切りを、止めた後に使い回せる（sound_mark・Memo）。
 MIN_AUDIO_SEC = 0.4      # これより短い音は押し間違い
 MIN_VOICED_SEC = 0.2     # 声のある時間がこれより短ければ無音とみなす
 MIN_HINT_SEC = 3.0       # これより短い音には手がかりを渡さない（手がかりの語がそのまま出るため）
@@ -577,17 +579,58 @@ def make_hint(words, style=False):
     return "、".join(words)
 
 
-def dictate(samples, engine, words=(), pairs=()):
-    """「話す」の音（int16・16000Hz）を1つの文にする。声が無ければ空の文。"""
+def sound_mark(samples):
+    """音そのものの印。1点でも違えば別の印になる。"""
+    import numpy as np
+    return hashlib.blake2b(np.ascontiguousarray(samples, np.int16).tobytes(), digest_size=16).digest()
+
+
+class Memo:
+    """「話す」で、声の区切りを文字にした結果を、区切りの音そのものを鍵にして覚えておく（話している間に作り、止めた後に使う）。
+
+    使い回すのは、音が1点も違わない区切りだけ。音が違えば（切り方・持ち上げ方・長さが替わった時も）もう一度文字にするので、
+    使い回しても、全部を最初から文字にした時と同じ文になる。
+    """
+
+    def __init__(self, known=None):
+        self.known = known or {}    # 前に文字にした区切り {鍵: 文}
+        self.kept = {}              # 今回使った区切り {鍵: 文}（次の回に渡す）
+        self.hit = self.all = 0.0   # 使い回した音の秒・全部の音の秒
+
+    def read(self, engine, piece, hint):
+        key = (hint, len(piece), sound_mark(piece))
+        sec = len(piece) / RATE
+        self.all += sec
+        if key in self.known:
+            text = self.known[key]
+            self.hit += sec
+        else:
+            text = "".join(t for _, _, t in engine.run(piece, hint))
+        self.kept[key] = text
+        return text
+
+
+def dictate(samples, engine, words=(), pairs=(), memo=None, cut=None):
+    """「話す」の音（int16・16000Hz）を1つの文にする。声が無ければ空の文。
+
+    memo: 前に文字にした区切りを使い回す時の Memo（音の同じ区切りだけを使う）。cut: 真を返したら途中でやめて None を返す。
+    """
     sec = len(samples) / RATE
     if sec < MIN_AUDIO_SEC or voiced_sec(samples) < MIN_VOICED_SEC:
         return ""
     samples = lift_quiet(samples)
     hint = engine.fit(make_hint(list(words), True)) if sec >= MIN_HINT_SEC else ""
+    if cut and cut():                                   # 止められていたら、声の見分け（長い音では重い）にも進まない
+        return None
     raw = ""
     # 1文ずつの部品には、短い間（0.3秒）でも切り、短い返事（はい）も拾って渡す
     for x, y in [(0.0, sec)] if engine.joins else speech_regions(samples, 300, 50):
-        text = "".join(t for a, b in split_quiet(samples, x, y) for _, _, t in engine.run(samples[int(a * RATE):int(b * RATE)], hint))
+        text = ""
+        for a, b in split_quiet(samples, x, y):
+            if cut and cut():
+                return None
+            piece = samples[int(a * RATE):int(b * RATE)]
+            text += memo.read(engine, piece, hint) if memo else "".join(t for _, _, t in engine.run(piece, hint))
         if raw and text and not engine.joins and raw[-1] not in "。、？！?!":
             raw += "、"                                     # 声の切れ目
         raw += text
@@ -727,6 +770,7 @@ TITLE = "VoiceOn mini"
 TALK_LINK, TALK_KEY = "VoiceOn 話す", 0x77       # 0x77 = F8
 PUSH_GAP_SEC = 1.0                               # これより短い間に続けて来た F8 の合図は、押しっぱなしとみなす
 PUSH_OLD_SEC = 2.0                               # これより前の合図では話し始めない（窓が固まっていた間に押した分で、勝手に録らない）
+PUSH_LOOK_MS = 30                                # F8 の合図だけを、この間（ミリ秒）ごとに見る（ほかの見直しは 0.1秒ごとのまま）
 THIS = os.path.abspath(__file__)
 CHUNK_SEC = 300                 # 録音のファイル1つの長さ
 MAX_MEETING_SEC = 3 * 3600      # 押し忘れの時に、自動で止める
@@ -734,7 +778,6 @@ MAX_TALK_SEC = 300
 LIVE_LINES = 3                  # 途中の文字を出す行数（窓の大きさを変えないよう決めておく。あふれた分は末尾を見せる）
 LEVEL_SEC = 0.15                # 話している間、声の大きさをこの間ごとに窓へ送る
 BAND_NOTE_SEC = 2.0             # 帯に出す結果の短い言葉を、これだけ見せてから消す
-LIVE_CLOSE_SEC = 1.0            # 声の終わりから、これだけ黙っていれば、その声は言い終えたとみなす（途中の文字で、もう読み直さない）
 LOST_SEC = 5                    # 声がこれだけあるのに文が1つも出ない時は、失敗とみなして音を残す
 QUIET_SEC = 20                  # 相手の音がこれだけ来なければ知らせる
 LOAD_WAIT_SEC = 300             # 話す係が認識モデルを読み込み終えるのを、これだけ待つ
@@ -1257,20 +1300,23 @@ class MemoryTrack(TrackWriter):
 
 
 class Live:
-    """話している間の途中の文字。every 秒ごとに録れた分を文字にして tell で送る。画面に出すだけで、どこにも残さない。
+    """話している間の途中の文字。every 秒ごとに、それまでに録れた音の全部を、止めた後と同じやり方（dictate）で文字にして
+    tell で送る。画面に出すだけで、どこにも残さない（文字にした区切りは、この係の中で覚えておくだけ）。
 
-    言い終えた声（後ろに LIVE_CLOSE_SEC 以上の間がある所）は1回だけ文字にして覚え、言っている途中の声だけを毎回読み直す。
+    声の区切りを文字にした結果は、区切りの音そのものを鍵に覚えて（Memo）、次の回と止めた後に使い回す。
+    言い終えた声は音が変わらないので、2回目からは認識モデルに渡さない。言っている途中の声は、伸びるたびに読み直す。
+    止めた後は、最後の回のあとに伸びた所（たいてい最後の一息）だけを文字にすれば済む。
     1回が every より長くかかる時は、間の回を飛ばす（積み上げない）。stop は待たない。動いている回は、
     次に認識モデルへ渡す前に気づいて捨てる（止めた後の文字起こしは、この係の終わりを待たずに始める）。
     """
 
-    def __init__(self, engine, parts, every, tell, pairs=()):
-        self.engine, self.parts, self.every, self.tell, self.pairs = engine, parts, every, tell, pairs
+    def __init__(self, engine, parts, every, tell, pairs=(), words=()):
+        self.engine, self.parts, self.every, self.tell, self.pairs, self.words = engine, parts, every, tell, pairs, words
         self.cut = threading.Event()
-        self.done = 0           # ここまでの音（点の数）は、言い終えた声として文字にしてある
-        self.fixed = []         # 言い終えた声の文
+        self.memo = (0, b"", {})    # 終えた回が見た音の長さ（点）・その音の印・文字にした区切り（1つの組で替えるので、ずれない）
+        self.failed = False         # 途中の回で失敗した。止めた後は全部を最初から文字にする
         self.shown = ""
-        self.rounds = 0         # 終えた回の数
+        self.rounds = 0             # 終えた回の数
 
     def start(self):
         self.thread = threading.Thread(target=self.loop, daemon=True, name="live")
@@ -1295,44 +1341,27 @@ class Live:
                 took = time.monotonic() - began
                 due = time.monotonic() + max(self.every - took, took)       # 追いつかない時は、間の回を飛ばし、かかった分だけ休む
         except Exception:
-            traceback.print_exc()               # 途中の文字が出なくなるだけ。止めた後の文字起こしはいつもどおり
-
-    def read(self, x, a, b):
-        out = ""
-        for p, q in split_quiet(x, a, b):
-            if self.cut.is_set():
-                return None
-            out += "".join(t for _, _, t in self.engine.run(x[int(p * RATE):int(q * RATE)]))
-        return out
+            self.failed = True
+            traceback.print_exc()               # 途中の文字が出なくなるだけ。止めた後は全部を最初から文字にする
 
     def round(self):
-        """いま見せる文。止められていたら None。"""
+        """いま見せる文（ここで止めたら入る文と同じ）。止められていたら None。"""
         import numpy as np
         parts = list(self.parts)                # 録る係が足していく。この時の写しだけを見る
-        x = np.concatenate(parts)[self.done:] if parts else np.zeros(0, np.int16)
-        texts, closed = [], 0.0
-        if len(x) >= MIN_AUDIO_SEC * RATE:
-            regions = speech_regions(lift_quiet(x), 300, 50) if voiced_sec(x) >= MIN_VOICED_SEC else []
-            x = lift_quiet(x)
-            end = len(x) / RATE
-            if not regions:                     # 声が無い。黙っている間に見る所が伸びないよう、末尾の1秒だけ次へ残す
-                closed = max(0.0, end - 1.0)
-            for a, b in regions:
-                text = self.read(x, a, b)
-                if text is None:
-                    return None
-                if b <= end - LIVE_CLOSE_SEC and not texts:
-                    self.fixed.append(text)
-                    closed = b
-                else:
-                    texts.append(text)
-        self.done += int(closed * RATE)
-        raw = ""
-        for t in self.fixed + texts:
-            if raw and t and raw[-1] not in "。、？！?!":
-                raw += "、"                     # 声の切れ目
-            raw += t
-        return apply_terms(punctuate(strip_fillers(tidy(raw))), self.pairs).rstrip("、")
+        x = np.concatenate(parts) if parts else np.zeros(0, np.int16)
+        memo = Memo(self.memo[2])
+        text = dictate(x, self.engine, self.words, self.pairs, memo, self.cut.is_set)
+        if text is None:
+            return None
+        self.memo = (len(x), sound_mark(x), memo.kept)
+        return text
+
+    def reuse(self, samples):
+        """止めた後に使う Memo。少しでも不安がある時（途中の回が失敗した・最後の回が見た音と頭が合わない）は None＝全部やり直す。"""
+        n, mark, known = self.memo
+        if self.failed or not n or len(samples) < n or sound_mark(samples[:n]) != mark:
+            return None
+        return Memo(known)
 
 
 def talk_main(place):
@@ -1363,13 +1392,19 @@ def talk_main(place):
                 send(dict(event="level", level=round(shown[1], 5)))
                 shown[:] = now, 0.0
             return not orders.empty() or now - began > MAX_TALK_SEC
+        def opened(d):
+            if d.get("event") == "open":                # 「始め」からマイクが開くまでの秒（記録の1行に使う）
+                d = dict(d, after=round(time.monotonic() - began, 2))
+            send(d)
         before = set(threading.enumerate())
         live = None
         try:
-            live = Live(engine, track.parts, s["live_sec"], send, read_terms(place)[1]).start() if live_on else None
+            if live_on:
+                words, pairs = read_terms(place)
+                live = Live(engine, track.parts, s["live_sec"], send, pairs, words).start()
             why = ""
             try:
-                record("me", track, stop, send, pyaudiowpatch)
+                record("me", track, stop, opened, pyaudiowpatch)
             except DeviceChanged as e:              # 途中でマイクが替わった。そこまでの声は文字にする
                 why = str(e)
             finally:
@@ -1379,9 +1414,19 @@ def talk_main(place):
             begin = time.monotonic()
             samples = np.concatenate(track.parts) if track.parts else np.zeros(0, np.int16)
             track.parts = []
-            text = dictate(samples, engine, *read_terms(place))
-            send(dict(event="text", text=re.sub(r"\s*\n\s*", " ", text), sec=round(len(samples) / RATE, 1),
-                      took=round(time.monotonic() - begin, 1), why=why))
+            # 話している間に文字にした区切りを使い回し、残り（たいてい最後の一息）だけを文字にする。
+            # マイクが替わった時・途中の回に不安がある時は、今までどおり全部を最初から文字にする
+            try:
+                memo = live.reuse(samples) if live and not why else None
+            except Exception:                           # 照合できない時も、全部を最初から文字にする（文は失わない）
+                traceback.print_exc()
+                memo = None
+            text = dictate(samples, engine, *read_terms(place), memo=memo)
+            done = dict(event="text", text=re.sub(r"\s*\n\s*", " ", text), sec=round(len(samples) / RATE, 1),
+                        took=round(time.monotonic() - begin, 1), why=why)
+            if live:                                    # 先に文字にしてあった音の割合（途中の文字を出さない時は送らない＝前と同じ合図）
+                done["known"] = round(memo.hit / memo.all, 2) if memo and memo.all else 0.0
+            send(done)
             del samples
         except Exception as e:
             traceback.print_exc()
@@ -1662,6 +1707,7 @@ class Band:
     def __init__(self, app):
         self.app, self.desk, self.on, self.state = app, app.desk, True, ""
         self.until = 0.0            # 結果の短い言葉を消す時刻
+        self.nudged = False         # 出しているのは「まだ準備中です」（使えない間に押された時の言葉）
         self.top = None
         self.guard(self.make)
 
@@ -1723,6 +1769,10 @@ class Band:
     def text(self, text):
         self.guard(self.write, text)
 
+    def nudge(self, words):
+        """「話す」を始められない間に押された時。短い言葉を BAND_NOTE_SEC だけ出し、その後は今の状態の帯に戻す（無ければ消す）。"""
+        self.guard(self.flash, words)
+
     def tick(self, level):
         """0.1秒ごと。声の大きさは最後の値だけを使う。"""
         self.guard(self.step, level)
@@ -1733,14 +1783,23 @@ class Band:
 
     # 中身
     def turn(self, state, note):
+        nudged, self.nudged = self.nudged, False
         if state in ("opening", "recording", "working"):
             self.until = 0.0
             self.show(state)
         elif note:
             self.until = time.monotonic() + BAND_NOTE_SEC
             self.show("note", note)
-        elif not self.until:                                    # 短い言葉を見せている間は、時間で消えるのを待つ
+        elif nudged or not self.until:                          # 結果の短い言葉を見せている間は、時間で消えるのを待つ
+            self.until = 0.0                                    # 「まだ準備中です」は、使えるようになったらすぐ消す
             self.hide()
+
+    def flash(self, words):
+        if self.until and not self.nudged and self.state == "note":
+            return                                              # 結果の言葉（できませんでした等）を出している間は、上書きしない
+        self.until = time.monotonic() + BAND_NOTE_SEC
+        self.show("note", words)
+        self.nudged = True
 
     def show(self, state, words=""):
         head, back, fore = self.LOOKS[state]
@@ -1782,8 +1841,12 @@ class Band:
 
     def step(self, level):
         if self.until and time.monotonic() >= self.until:
-            self.until = 0.0
-            self.hide()
+            self.until, self.nudged = 0.0, False
+            back = self.app.talk_state                          # 短い言葉の後は、今の状態の帯に戻す（使えない間に押した時の言葉の後など）
+            if back in ("opening", "recording", "working"):
+                self.show(back)
+            else:
+                self.hide()
         elif self.state == "recording":
             self.levels = self.levels[1:] + [meter(level)]
             self.draw(True)
@@ -1810,6 +1873,8 @@ class App:
         self.pushed = -9.0
         self.closing, self.hold, self.keep_note = False, 0.0, ""
         self.talk_level = 0.0                           # 話す係が最後に送ってきた、声の大きさ
+        self.speed = {}                                 # 1回の「話す」の、どこで何秒かかったか（記録の1行に使う）
+        self.push_failed = False                        # F8 の合図を見る所の失敗を、続けて何度も記録に書かない
         self.build()
         self.band = Band(self)
         self.look_last_end()
@@ -1818,6 +1883,7 @@ class App:
         self.start_talk()
         self.start_work()
         self.tick()
+        self.watch_push()
 
     # 見た目
     def build(self):
@@ -1993,43 +2059,88 @@ class App:
     def press_talk(self):
         if self.talk_state == "idle":
             self.order(self.talk, "start")              # 帯を出すより先に、録り始めを頼む（立ち上がりを遅くしない）
+            self.speed = {}
             self.set_talk("opening")
             self.talk_btn.config(text="…")
             self.say("マイクを開いています…")
             write_log(self.place, "話す: 始め")
         elif self.talk_state == "recording":
             self.stop_talk()
+        else:                                           # 使えない間（読み込み中・マイクを開いている間・文字にしている間）。録り始めない
+            self.band.nudge("「話す」が動きません" if self.talk_state == "dead" else "まだ準備中です")
+
+    def watch_push(self):
+        """F8 の合図だけを PUSH_LOOK_MS ごとに見る（押してから気づくまでを短くする）。見直しの全部（refresh）は速く回さない。"""
+        try:
+            self.look_push()
+            self.push_failed = False
+        except Exception:
+            if not self.push_failed:                # 続けて失敗しても、記録には1回だけ
+                write_log(self.place, "窓: F8 の合図を見る所で失敗\n" + traceback.format_exc())
+            self.push_failed = True
+        if not self.closing:
+            self.root.after(PUSH_LOOK_MS, self.watch_push)
 
     def look_push(self):
         """F8 の合図があれば、消してから動く。消せない時は動かない（消せるまで何度も始まるのを防ぐ）。"""
         try:
-            age = time.time() - os.path.getmtime(self.place.push)
-            os.remove(self.place.push)
-        except OSError:                             # ふだんは「合図が無い」。消せない時も、ほかの仕事は止めない
+            at = os.path.getmtime(self.place.push)
+        except OSError:                             # ふだんは「合図が無い」
             return
-        self.push_talk(age)
+        woke = None
+        try:
+            with open(self.place.push, encoding="ascii") as f:
+                woke = float(f.read(40))            # 合図を置いたプロセスが動き始めた時刻（無い・読めない時は測らない）
+        except (OSError, ValueError):
+            pass
+        try:
+            os.remove(self.place.push)
+        except OSError:                             # 消せない時も、ほかの仕事は止めない
+            return
+        self.push_talk(time.time() - at, woke)
 
-    def push_talk(self, age=0.0):
+    def push_talk(self, age=0.0, woke=None):
         """F8 の印から来た合図。「話す」を押したのと同じにする。押しっぱなしで続けて来た分は1回と数える。"""
         now = time.monotonic()
         before, self.pushed = self.pushed, now
         if now - before < PUSH_GAP_SEC:
             return
+        lag = time.time() - woke if woke else None  # 合図のための Python が動き始めてから、窓が気づくまで
         if self.talk_state == "recording":
             h = self.pick_target()                  # 印を動かした一瞬だけ、前の窓が外れて見えることがある
             self.stop_talk(h if self.desk.can_take(h) else self.last_take)
+            self.speed["stop_lag"] = lag
         elif age < PUSH_OLD_SEC:
             if self.root.state() == "iconic" and not self.desk.unfold(self.ours):
                 self.root.deiconify()               # しまってあっても、録っているのが見えるようにする
+            idle = self.talk_state == "idle"
             self.press_talk()
+            if idle:
+                self.speed["start_lag"] = lag
 
     def stop_talk(self, target=None):
         self.target = self.pick_target() if target is None else target
         self.order(self.talk, "stop")
+        self.speed["stop"] = time.monotonic()
         self.set_talk("working")
         self.talk_btn.config(state="disabled", text="…")
         self.say("文字にしています…")
         write_log(self.place, "話す: 止めた（%.1f秒）" % (time.monotonic() - self.talk_begin))
+
+    def log_speed(self, paste=None, known=None, arrived=None):
+        """1回の「話す」の、どこで何秒かかったかを記録に1行だけ書く（数だけ。聞き取った文・音の大きさ・窓の名前は書かない）。
+        呼ぶ側（文が届いた所）を止めないよう、ここでは例外を外へ出さない。"""
+        sp, self.speed = self.speed, {}
+        try:
+            now = time.monotonic() if arrived is None else arrived
+            num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) < 1e7
+            two = lambda v: "%.2f" % max(0.0, v) if num(v) else "-"
+            write_log(self.place, "話す: 秒 合図→窓 始め %s 止め %s・始め→マイク %s・止め→文 %s・貼る %s・先に文字 %s" % (
+                two(sp.get("start_lag")), two(sp.get("stop_lag")), two(sp.get("mic")),
+                two(now - sp["stop"] if num(sp.get("stop")) else None), two(paste),
+                "%d%%" % round(100 * min(1.0, max(0.0, known))) if num(known) else "-"))
+        except Exception:
+            pass
 
     def pick_target(self):
         """いま文字を入れる先。この道具（帯も）が前に来てしまっている時は、直前に前だった窓。"""
@@ -2048,6 +2159,7 @@ class App:
             self.talk_falls, self.talk_lost = 0, False
         elif kind == "open":
             self.talk_level = 0.0
+            self.speed["mic"] = d.get("after")                             # 話す係が測った「始め」からマイクが開くまで
             self.set_talk("recording")
             self.talk_begin = self.talk_since
             self.talk_btn.config(text="終わる")
@@ -2060,15 +2172,19 @@ class App:
             self.talk_level = d["level"]                                   # 最後の値だけを使う（描くのは tick で1回）
         elif kind == "working" and self.talk_state == "recording":      # 長すぎる・マイクが替わった時は、自動で止まる
             self.target = 0
+            self.speed["stop"] = time.monotonic()
             self.set_talk("working")
             self.talk_btn.config(state="disabled", text="…")
             self.say("途中で止まりました。そこまでを文字にしています…")
             write_log(self.place, "話す: 自動で止まった %s" % (d.get("why") or ("長すぎる" if d.get("full") else "")))
         elif kind == "text":
+            arrived = time.monotonic()                  # 文が届いた時刻（「止め→文」に貼る時間を入れない）
             if not d["text"]:
                 write_log(self.place, "話す: 声なし（%s秒の音）" % d.get("sec"))
+                self.log_speed(None, d.get("known"), arrived)
                 self.talk_idle("声が入っていませんでした", "声が入っていませんでした")
                 return
+            began = time.monotonic()
             try:
                 self.last.config(text="直前: " + short(d["text"], 90))
                 got = put_text(self.desk, d["text"], self.target, self.ours)
@@ -2076,17 +2192,21 @@ class App:
                 write_log(self.place, "窓: 文を入れる所で失敗\n" + traceback.format_exc())
                 got = "failed"
             write_log(self.place, "話す: %s（%s秒の音・%s秒で文字にした）" % (got, d.get("sec"), d.get("took")))
+            self.log_speed(time.monotonic() - began, d.get("known"), arrived)
             self.talk_idle({"pasted": "入れました（%.1f秒）。読んでから送ってください" % d["took"],
                             "copied": "コピーしました。入れたい所で Ctrl+V を押してください",
                             "failed": "コピーできませんでした。もう一度話してください"}[got],
                            {"copied": "コピーしました（入れたい所で Ctrl+V）", "failed": "できませんでした"}.get(got, ""))
         elif kind == "error":
             write_log(self.place, "話す: できなかった " + d.get("why", ""))
+            self.log_speed()
             self.talk_idle("できませんでした: " + d.get("why", ""), "できませんでした")
         elif kind == "exit" and not self.closing:
             was = self.talk_state
             note = "できませんでした" if was in ("opening", "recording", "working") else ""
             write_log(self.place, "話す係: 終わった 番号 %s（%s の時）" % (d.get("code"), was))
+            if was in ("opening", "recording", "working"):
+                self.log_speed()                        # 使っている途中で終わった回も、どこまで進んだかを1行に残す
             self.show_live()
             self.talk_falls += 1
             self.talk_lost = self.talk_lost or was in ("opening", "recording", "working")
@@ -2407,12 +2527,22 @@ def window_main(place):
 
 
 def push_main(place):
-    """F8 の印から動く。開いている窓に「話す」の合図を置いて、すぐ終わる。窓が無ければ開く（その回は話し始めない）。"""
+    """F8 の印から動く。開いている窓に「話す」の合図を置いて、すぐ終わる。窓が無ければ開く（その回は話し始めない）。
+
+    合図には、このプロセスが動き始めた時刻を書く（窓が気づくまでの秒を記録に残すため。読めなくても合図としては効く）。
+    合図を置くのに要らない仕事（落ちた時の記録の仕込み）は、窓になる時だけ行う。
+    """
     lock = only_one(place)
     if lock is None:
-        open(place.push, "w").close()
+        try:
+            with open(place.push, "w", encoding="ascii") as f:
+                f.write("%.3f" % WOKE)
+        except OSError as e:                            # 窓がちょうど合図を消している最中など。次に押せば届く
+            write_log(place, "F8: 合図を置けない " + error_text(e))
+            return 1
         return 0
     lock.close()
+    watch_crash(place, "窓")                       # 窓が無かった。このプロセスが窓になる
     return window_main(place)
 
 
@@ -2558,6 +2688,12 @@ def main():
             s.reconfigure(errors="replace")
         except Exception:
             pass
+    here = os.path.dirname(THIS)
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    place = Place(here)
+    if sys.argv[1:] == ["--push"]:                  # F8 の印。合図を置くまでに、要らない読み込み（argparse）をしない
+        return push_main(place)
+    import argparse
     ap = argparse.ArgumentParser(description="声を文字にする小さな窓")
     ap.add_argument("--file", metavar="音.wav", help="音のファイルを1つ文字にして出す")
     ap.add_argument("--talk", action="store_true", help=argparse.SUPPRESS)
@@ -2567,9 +2703,6 @@ def main():
     ap.add_argument("--folder", help=argparse.SUPPRESS)
     ap.add_argument("--t0", type=float, help=argparse.SUPPRESS)
     a = ap.parse_args()
-    here = os.path.dirname(THIS)
-    os.environ["HF_HUB_OFFLINE"] = "1"
-    place = Place(here)
 
     def kid(role, run):
         """子の係: 落ちた時の記録を仕込み、始まりと終わり（番号）を1行ずつ書く。"""
@@ -2580,8 +2713,7 @@ def main():
         return got
     if a.file:
         return file_main(place, os.path.abspath(a.file))
-    if a.push:
-        watch_crash(place, "窓")                       # 窓が無ければ、このプロセスが窓になる
+    if a.push:                                      # 「--push」に、ほかの指定が付いた時（ふだんは上で済む）
         return push_main(place)
     if a.talk:
         return kid("話す係", lambda: talk_main(place))
@@ -2601,4 +2733,4 @@ if __name__ == "__main__":
         if stream:
             stream.flush()
     os._exit(code or 0)         # 音の部品が閉じる所で固まっても、ここで終わる
-# sha256: 75297a22f204895afdeefbb6b2d5af7334a86e4875007030556af712e540199d
+# sha256: b114fd5ed5ae5539d32ea12ecb25cc960c5ee61783c80278ff1ba675c7fd0e54
