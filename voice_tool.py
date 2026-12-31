@@ -32,7 +32,7 @@ import threading
 import traceback
 import unicodedata
 
-# 使う認識モデル（small / turbo / reazon。「話す」だけは haas も選べる＝haas_tool.py で入れて --on で替える）。試しの結果を見て、ここを1か所直せば変わる。
+# 使う認識モデル（small / turbo / reazon / haas。haas は haas_tool.py で入れて --on で替える。会議も一緒に替わる）。試しの結果を見て、ここを1か所直せば変わる。
 # 直さずに試す時は tools\voice\settings.json に {"talk": "small", "meet": "turbo"} のように書く。
 DEFAULTS = {"talk": "reazon", "meet": "reazon", "threads": 0,     # threads 0 = 試しで速かった数を使う
             "live": True, "live_sec": 1.5,                      # 話している間の途中の文字（出すか・何秒ごとか）
@@ -667,6 +667,7 @@ def transcribe_track(samples, engine, words=(), pairs=()):
     if not len(samples) or not samples.any():
         return []
     samples = lift_quiet(samples)
+    # 切る間は Haas でも 0.3 秒。長くすると、回り込んだ相手の声と自分の返事が1つの区切りになり、drop_echo が返事ごと落とす
     pieces = [p for a, b in speech_regions(samples, 600 if engine.joins else 300) for p in split_quiet(samples, a, b)]
     rest = 1.0                                              # まとめる時に間へ入れる無音（秒）
     packs, size = [], 0.0
@@ -950,8 +951,8 @@ def settings(place):
     for k in ("talk", "meet"):
         if s[k] not in MODEL_FILES:
             s[k] = DEFAULTS[k]
-    if s["meet"] == "haas":         # 会議には使わない（試していない）
-        s["meet"] = DEFAULTS["meet"]
+    if s["talk"] == "haas" and not (isinstance(own, dict) and own.get("meet") in MODEL_FILES):
+        s["meet"] = "haas"          # 会議の部品を自分で選んでいなければ、「話す」にそろえる（haas_tool.py の --on と --off で両方が替わる）
     for k in ("live", "band"):
         if not isinstance(s[k], bool):
             s[k] = DEFAULTS[k]
@@ -989,7 +990,7 @@ def ready_engine(place, name, threads):
 
 
 class SafeEngine:
-    """「話す」用の Haas。失敗した時は、その場で reazon に替えて同じ声をやり直し、窓を開き直すまで reazon のまま。
+    """Haas（「話す」と会議）。失敗した時は、その場で reazon に替えて同じ声をやり直し、その係が終わるまで reazon のまま。
     声があるのに文が空の時は、その区切りだけ reazon で読み直す（短い返事が消えないように）。"""
 
     def __init__(self, engine, spare, note):
@@ -1023,24 +1024,24 @@ class SafeEngine:
                 engine = None
                 with self.lock:
                     if self.engine is not None:
-                        self.note("話す係: Haas で文字にできないので reazon に替える（%s）" % error_text(e))
+                        self.note("Haas で文字にできないので reazon に替える（%s）" % error_text(e))
                         self.engine, self.name, self.silence = None, "reazon", 300      # 先に手放す（メモリが足りない時のため）
         return self.again(samples)
 
 
-def talk_engine(place, s, safe=False):
-    """「話す」の認識の部品。Haas が使えない時は、わけを記録に残して reazon にする。safe: Haas を使わない（前の回が落ちた時）。"""
+def safe_engine(place, s, name, role, safe=False):
+    """認識の部品。Haas が使えない時は、わけを記録に残して reazon にする。safe: Haas を使わない（前の回が落ちた時）。"""
     import numpy as np
 
     def reazon():
         return ready_engine(place, "reazon", s["threads"])
 
     def note(text):
-        write_log(place, text)
-    if s["talk"] != "haas":
-        return ready_engine(place, s["talk"], s["threads"])
+        write_log(place, role + ": " + text)
+    if name != "haas":
+        return ready_engine(place, name, s["threads"])
     if safe:
-        note("話す係: 前の回が途中で終わったので、Haas を使わず reazon にする")
+        note("前の回が途中で終わったので、Haas を使わず reazon にする")
         return reazon()
     try:
         n = (read_json(os.path.join(place.base, "haas.json"), {}) or {}).get("threads")
@@ -1049,8 +1050,12 @@ def talk_engine(place, s, safe=False):
         engine.run(np.zeros(RATE, np.int16))
         return SafeEngine(engine, reazon, note)
     except Exception as e:
-        note("話す係: Haas が使えないので reazon にする（%s）" % error_text(e))
+        note("Haas が使えないので reazon にする（%s）" % error_text(e))
         return reazon()
+
+
+def talk_engine(place, s, safe=False):
+    return safe_engine(place, s, s["talk"], "話す係", safe)
 
 
 def error_text(e):
@@ -1555,19 +1560,41 @@ def work_main(place):
     if not WINDOWS:
         os.nice(10)
     s = settings(place)
-    box = []
+    box, heard = [], [0]                                    # heard は、この会議で読んだ音の長さ（点の数）
+    mark = os.path.join(place.base, "work", "haas_on")      # Haas を読み込む前に置き、最後まで行ったら消す
 
     def engine():
         if not box:
-            box.append(ready_engine(place, s["meet"], s["threads"]))
+            fell = s["meet"] == "haas" and os.path.exists(mark)     # 残っている＝前の回は途中で急に終わった。この回は reazon で進める
+            if s["meet"] == "haas" and not fell:
+                try:
+                    with open(mark, "w"):
+                        pass
+                except OSError as e:
+                    write_log(place, "文字にする係: 印が置けない（%s）" % error_text(e))
+            box.append(safe_engine(place, s, s["meet"], "文字にする係", fell))
         return box[0]
+
+    def read(path):
+        samples = read_pcm(path)
+        heard[0] += len(samples)
+        return samples
     for folder in pending_meetings(place):
+        begin, heard[0] = time.monotonic(), 0
         try:
-            if finish_meeting(place, folder, engine, send, last=False) == "partial":
-                finish_meeting(place, folder, engine, send)     # 駄目だった所を、その場で1回だけやり直す
+            if finish_meeting(place, folder, engine, send, read, last=False) == "partial":
+                finish_meeting(place, folder, engine, send, read)       # 駄目だった所を、その場で1回だけやり直す
+            if box and heard[0]:
+                write_log(place, "文字にする係: 音 %d 秒（自分と相手の合計）を %.0f 秒で文字にした（部品 %s）" % (
+                    heard[0] / RATE, time.monotonic() - begin, getattr(box[0], "name", "reazon" if s["meet"] == "haas" else s["meet"])))
         except Exception as e:
             write_log(place, traceback.format_exc())
             send(dict(event="error", why=error_text(e)))
+    try:
+        if os.path.exists(mark):
+            os.remove(mark)
+    except OSError as e:                            # 残っても、次の回が reazon になるだけ
+        write_log(place, "文字にする係: 印が消せない（%s）" % error_text(e))
     send(dict(event="end"))
     return 0
 
@@ -3209,4 +3236,4 @@ if __name__ == "__main__":
         if stream:
             stream.flush()
     os._exit(code or 0)         # 音の部品が閉じる所で固まっても、ここで終わる
-# sha256: 5f87e8a6ec7b58ecbe33051ad3a679e9f975d2a42eda538854f99338bc40beeb
+# sha256: 023fcfc624bbb6f3e1a2a634ce8afdf9482c12b02a812d0e31f3097cfb56a239
