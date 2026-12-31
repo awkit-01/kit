@@ -703,7 +703,7 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-#=FILE file tools/context/ctx.py d3752c0bc1f07dfe0317aa2a381d3de14b209072074b40b7f2c5da5a0ee41df4
+#=FILE file tools/context/ctx.py 415c47dab60ce65ea187157c1bcbb473b4ec96aff8860193c2e7a7e05782da54
 #| """会話・会議・覚え書きを、貯める・渡す・探す道具（標準ライブラリだけ・外へは送らない）。
 #|
 #| 使い方: python tools/context/ctx.py <命令>
@@ -724,6 +724,7 @@ if __name__ == "__main__":
 #| import time
 #| import unicodedata
 #| from pathlib import Path
+#| from urllib.parse import unquote
 #|
 #| JST = dt.timezone(dt.timedelta(hours=9))
 #| FORMAT = 1                          # 会話の読み方を変えたら1つ上げる（全部を読み直す）
@@ -1279,6 +1280,40 @@ if __name__ == "__main__":
 #|                   text[m.start():after.start() if after else len(text)], "")
 #|
 #|
+#| def history_docs(path):
+#|     """入口から移した経緯。見出しごとに1件。ファイルの日付は移した日なので、出来事の日には使わない。
+#|     日付は、見出し → 親の見出し → その節にただ1つ出る日付、の順で決める。どれも無ければ空。
+#|     子の節へ渡すのは、見出しの字にある日付だけ（先頭の設定や、親の本文の日付は渡さない）。"""
+#|     parts, fence = [[0, 1, []]], False              # [見出しの深さ, 始まりの行, 中身]
+#|     for no, x in enumerate(read(path).split("\n"), 1):
+#|         m = None if fence else re.match(r"(#{1,6}) ", x)
+#|         fence ^= bool(re.match(r" {0,3}(```|~~~)", x))
+#|         if m:
+#|             parts.append([len(m.group(1)), no, []])
+#|         parts[-1][2].append(x)
+#|     above = []
+#|     for level, no, rows in parts:
+#|         text = "\n".join(rows)
+#|         first, every = [["%s-%02d-%02d" % (y, int(m), int(d)) for y, m, d in re.findall(
+#|             r"(?<!\d)(20\d\d)[-/](\d\d?)[-/](\d\d?)(?!\d)", t)] for t in (rows[0] if level and rows else "", text)]
+#|         above = [x for x in above if x[0] < level]
+#|         named = first[0] if first else above[-1][1] if above else ""
+#|         above.append((level, named))
+#|         day = named or (every[0] if len(set(every)) == 1 else "")
+#|         if text.strip():
+#|             yield Doc("経緯", day, path, no, text, path.parent.name)
+#|
+#|
+#| def bare(text):
+#|     """空の行と、印だけの行（<!-- … --> と <a id="…"></a>）を除いた文。同じ文かを比べる時に使う。"""
+#|     return "\n".join(x.rstrip() for x in text.splitlines() if re.sub(r"<!--.*?-->|<a\b[^<>]*>(?:</a>)?", "", x).strip())
+#|
+#|
+#| def inside(part, whole):
+#|     """part の行の並びが、そのまま whole にあるか。短い文は、たまたま同じ事があるので数えない。"""
+#|     return len(part) >= 40 and "\n" + part + "\n" in "\n" + whole + "\n"
+#|
+#|
 #| def strings(value):
 #|     if isinstance(value, str):
 #|         return [value]
@@ -1309,16 +1344,26 @@ if __name__ == "__main__":
 #|     for folder, pattern, make in (
 #|             (NOTES, "*.md", note_docs), (SESSIONS, "*.md" if talks else "", session),
 #|             (RECORDS, "*.json", lambda p: [record_doc(p)]),
-#|             (PROJECTS, "*/00_overview.md", lambda p: [Doc("入口", file_time(p), p, 1, read(p), p.parent.name)])):
+#|             (PROJECTS, "*/00_overview.md", lambda p: [Doc("入口", file_time(p), p, 1, read(p), p.parent.name)]),
+#|             (PROJECTS, "*/history.md", history_docs)):
 #|         for path in files(folder, pattern) if pattern else []:
 #|             try:
 #|                 docs += make(path)
 #|             except (OSError, ValueError, RecursionError):
 #|                 failed.append(path)
-#|     # 入口にファイル名がある記録は、中に案件の名前が無くても、その案件の物とみなす（slim が外した分）
-#|     entries = [d for d in docs if d.kind == "入口"]
-#|     return [d._replace(refs="\n".join([d.refs] + [e.refs for e in entries if d.path.name in e.text]))
-#|             if d.kind.startswith("記録") else d for d in docs], failed
+#|     # 入口か経緯に、ファイル名か全文がある記録は、中に案件の名前が無くても、その案件の物とみなす（入口から外した分）
+#|     homes = [(p.parent.name, peek(p)) for name in ("00_overview.md", "history.md") for p in files(PROJECTS, "*/" + name)]
+#|     homes = [(name, text, bare(text)) for name, text in homes]
+#|     full = {d.path: bare(d.text) for d in docs if d.kind.startswith("記録")}
+#|     owners = {path: [n for n, t, b in homes if path.name in t or inside(body, b)] for path, body in full.items()}
+#|     shown = []
+#|     for d in docs:
+#|         same = [path for path, body in full.items() if inside(bare(d.text), body)] if d.kind == "経緯" else []
+#|         for path in same:                           # 記録に同じ文がある節は、記録の方だけを出す。その記録は、この案件の物になる
+#|             owners[path].append(d.refs)
+#|         if not same:
+#|             shown.append(d)
+#|     return [d._replace(refs="\n".join([d.refs] + owners[d.path])) if d.path in owners else d for d in shown], failed
 #|
 #|
 #| def about(doc, name):
@@ -1485,7 +1530,7 @@ if __name__ == "__main__":
 #|
 #|
 #| def print_doc(doc, line, text):
-#|     day, name = doc.day[:10], ""
+#|     day, name = doc.day[:10] or "日付なし", ""
 #|     if doc.kind == "会議":
 #|         day, name = doc.day, " " + (doc.name or "名前なし") + ("（%s）" % doc.how if doc.how else "")
 #|     print("%s %s%s %s:%d\n  %s" % (day, doc.kind, name, show(doc.path), line, redact(text)))
@@ -1594,7 +1639,7 @@ if __name__ == "__main__":
 #|             print_doc(d, *best_line(rows, words))
 #|     if not hits and not near and not asked:
 #|         kinds = collections.Counter("記録" if d.kind.startswith("記録") else d.kind for d in docs)
-#|         print("0件。短い語に分けて探し直す。見た場所: " + "・".join("%s %d" % (k, kinds[k]) for k in ("覚え書き", "会話", "会議", "記録", "入口")))
+#|         print("0件。短い語に分けて探し直す。見た場所: " + "・".join("%s %d" % (k, kinds[k]) for k in ("覚え書き", "会話", "会議", "記録", "入口", "経緯")))
 #|     if failed:
 #|         print("読めない %d件: %s" % (len(failed), "、".join(show(p) for p in failed[:3])))
 #|     return 0 if hits or near or asked else 1
@@ -1615,7 +1660,9 @@ if __name__ == "__main__":
 #|     entry = PROJECTS / name / "00_overview.md"
 #|     lines = read(entry).splitlines()
 #|     print("# %s（%d行のうち先頭40行）\n%s\n" % (show(entry), len(lines), redact("\n".join(lines[:40]))))
-#|     docs = [d for d in all_docs()[0] if d.kind not in ("入口", "会議") and about(d, name)]
+#|     if entry.with_name("history.md").is_file():
+#|         print("昔の経緯: %s（探す時は ctx.py find 語）\n" % show(entry.with_name("history.md")))
+#|     docs = [d for d in all_docs()[0] if d.kind not in ("入口", "経緯", "会議") and about(d, name)]
 #|     docs.sort(key=lambda d: d.day, reverse=True)
 #|     records = [d for d in docs if d.kind.startswith("記録")]
 #|     docs = [d for d in docs if d not in records]
@@ -1729,6 +1776,53 @@ if __name__ == "__main__":
 #|     return text.replace("\r\n", "\n").strip("\n").split("\n") if isinstance(text, str) and len(text.strip()) >= 40 else []
 #|
 #|
+#| LINK = re.compile(r"""(?:\]\(\s*|\]:\s*|\bhref\s*=\s*)(?:<([^>#]*)#([^>]+)>|["']?([^)\s>"'#]*)#([^)\s>"']+))""", re.I)
+#| TAG_ID = re.compile(r"""<[a-z][a-z0-9]*\b[^<>]*?\s(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'<>]+))""", re.I)
+#| LABEL = re.compile(r" {0,3}\[([^\]]+)\]:\s*\S")
+#|
+#|
+#| def tag_ids(line):
+#|     return [next(g for g in m.groups() if g) for m in TAG_ID.finditer(line)]
+#|
+#|
+#| def links_into(entry, path, lines):
+#|     """path の文にあるリンクのうち、entry の中の1か所を指す物の、行き先の名前。"""
+#|     out = []
+#|     for m in (m for x in lines for m in LINK.finditer(x)):
+#|         where, name = unquote(m.group(1) or m.group(3) or ""), unquote(m.group(2) or m.group(4))
+#|         spot = WORK / where.lstrip("/") if where.startswith("/") else path.parent / where
+#|         if os.path.normcase(os.path.normpath(spot)) == os.path.normcase(entry) if where else path == entry:
+#|             out.append(name)
+#|     return out
+#|
+#|
+#| def slug(text):
+#|     """見出しの字から、VS Code と GitHub が作る行き先の名前。字・数字・_・- だけが残る（①は消える）。"""
+#|     text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", re.sub(r"<[^>]*>|\{#[^}]*\}", "", text)).strip().lower()
+#|     return "".join(c for c in text if c in "- " or unicodedata.category(c)[0] in "LM"
+#|                    or unicodedata.category(c) in ("Nd", "Nl", "Pc")).replace(" ", "-")
+#|
+#|
+#| def targets(lines):
+#|     """リンクの行き先になる所。{小文字の名前: 行}。タグの id・{#名前}・見出し（同じ見出しの2つ目からは -1、-2 が付く）"""
+#|     out, seen, fence = {}, collections.Counter(), False
+#|     top = next((i for i, x in enumerate(lines) if i and x.rstrip() == "---"), 0) if lines and lines[0].rstrip() == "---" else -1
+#|     for i, x in enumerate(lines):
+#|         for name in tag_ids(x):
+#|             out.setdefault(name.lower(), i)
+#|         m = None if fence or i <= top else re.match(r" {0,3}#{1,6}[ \t]+(.+?)[ \t#]*$", x)
+#|         if not m and not fence and i > top and i + 1 < len(lines) and re.match(r" {0,3}(?:-+|=+)[ \t]*$", lines[i + 1]):
+#|             m = re.match(r" {0,3}(?![-*+>|#] |\d+[.)] )(\S.*?)[ \t]*$", x)       # 次の行の下線で作る見出し
+#|         fence ^= bool(re.match(r" {0,3}(```|~~~)", x))
+#|         if m:
+#|             for name in re.findall(r"\{#([^}\s]+)\}", m.group(1)):
+#|                 out.setdefault(name.lower(), i)
+#|             key = slug(m.group(1))
+#|             out.setdefault(key + ("-%d" % seen[key] if seen[key] else ""), i)
+#|             seen[key] += 1
+#|     return out
+#|
+#|
 #| def pasted(lines):
 #|     """入口にちょうど1回出る記録。{(始まり, 終わり): [記録のファイル]}"""
 #|     found = {}
@@ -1753,26 +1847,55 @@ if __name__ == "__main__":
 #|     raw = entry.read_bytes()
 #|     bom, text = (b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""), raw.decode("utf-8-sig")
 #|     lines = text.split("\n")
-#|     found = pasted([x[:-1] if x.endswith("\r") else x for x in lines])
+#|     plain = [x[:-1] if x.endswith("\r") else x for x in lines]
+#|     found = pasted(plain)
 #|     if not found:
 #|         print("外せる記録は0件（全文が同じで、1回だけ出る物が無い）")
 #|         return 1
 #|     first = min(found)[0]
 #|     paths = [p for span in sorted(found) for p in found[span]]
 #|     stub = ["- 記録 %d 件は python tools/context/ctx.py project %s で見る" % (len(paths), entry.parent.name)]
-#|     stub += ["  - %s %s" % (record_doc(p).day[:10], show(p)) for p in paths]     # 名前を残す。project がこれで結び付ける
-#|     kept, gone = [], False
+#|     away = [any(b <= i < e for b, e in found) for i in range(len(plain))]
+#|     stay = [x for x, out in zip(plain, away) if not out]
+#|     need = dict.fromkeys(links_into(entry, entry, stay))        # 残る文と、ほかのファイルから、この入口の中を指すリンク
+#|     for p in files(PROJECTS, "**/*.md"):
+#|         text = peek(p) if p.resolve() != entry else ""
+#|         need.update(dict.fromkeys(links_into(entry, p.resolve(), text.split("\n") if entry.name in text else [])))
+#|     before = targets(plain)
+#|     for b, e in sorted(found):                      # 名前を残す。project がこれで結び付ける。リンクの行き先も、ここへ移す
+#|         names = list(dict.fromkeys(n for x in plain[b:e] for n in tag_ids(x)))
+#|         names += [n for n in need if n.lower() not in [x.lower() for x in names] and b <= before.get(n.lower(), -1) < e]
+#|         marks = "".join('<a id="%s"></a>' % n.replace('"', "&quot;") for n in names)
+#|         for p in found[(b, e)]:
+#|             stub.append("  - %s%s %s" % (marks, record_doc(p).day[:10], show(p)))
+#|             marks = ""
+#|     kept, came, gone = [], [], False                # came は、残した行の元の行番号
 #|     for i, x in enumerate(lines):
 #|         if i == first:
 #|             kept += [s + ("\r" if x.endswith("\r") else "") for s in stub]
-#|         if any(s <= i < e for s, e in found):
+#|             came += [None] * len(stub)
+#|         if away[i]:
 #|             gone = True
 #|         elif not (gone and not x.strip() and i + 1 < len(lines) and (not kept or not kept[-1].strip())):
 #|             kept.append(x)                          # 外した跡に続く空行は、1行にまとめる
+#|             came.append(i)
 #|             gone = gone and not x.strip()
 #|     print("%s: %d行 → %d行" % (show(entry), len(lines), len(kept)))
 #|     for (s, e), paths in sorted(found.items()):
 #|         print("- %d〜%d行目: %s" % (s + 1, e, "、".join(show(p) for p in paths)))
+#|     after = targets([x.rstrip("\r") for x in kept])
+#|     unknown = [n for n in need if n.lower() not in before]
+#|     broken = [n for n in need if n not in unknown and (
+#|         n.lower() not in after or came[after[n.lower()]] != (None if away[before[n.lower()]] else before[n.lower()]))]
+#|     labels = [{m.group(1).strip().lower() for m in map(LABEL.match, x) if m} for x in ([x for x, out in zip(plain, away) if out], stay)]
+#|     labels = sorted(n for n in labels[0] - labels[1] if any("[%s]" % n in x.lower() for x in stay))
+#|     for why, names in (("行き先を確かめられないリンクがある（先に、リンクか行き先を直す）", ["#" + n for n in unknown]),
+#|                        ("リンクの行き先が変わる", ["#" + n for n in broken]),
+#|                        ("残る文が使うリンクの定義が、外す記録の中にある", ["[%s]" % n for n in labels])):
+#|         if names:
+#|             print("外さない。%s: %s" % (why, "、".join(names[:5])))
+#|     if unknown or broken or labels:
+#|         return 1
 #|     if not a.apply:
 #|         print("まだ変えていない。外すには --apply。外した分は、前からある記録の取消の手順では消せなくなる")
 #|         return 0
@@ -1974,7 +2097,7 @@ if __name__ == "__main__":
 #|
 #| if __name__ == "__main__":
 #|     sys.exit(main())
-#=FILE file tools/context/test_ctx.py f2c92729199c2eee45cddb56e52ff9b4b2ab1ed38363d9cb4edf9f0bb3a1c219
+#=FILE file tools/context/test_ctx.py a6b37d02fc832dc8c3a20617453057d26dfa2f61f194604c8b7b35d51ae22bb4
 #| """ctx.py のテスト。使い方: python tools/context/test_ctx.py（標準ライブラリだけ・本物の記録には触らない）"""
 #| import contextlib
 #| import datetime as dt
@@ -1990,6 +2113,7 @@ if __name__ == "__main__":
 #| import time
 #| import unittest
 #| from pathlib import Path
+#| from urllib.parse import unquote
 #|
 #| HERE = Path(__file__).resolve().parent
 #| sys.dont_write_bytecode = True
@@ -2646,6 +2770,126 @@ if __name__ == "__main__":
 #|         self.assertEqual(self.entry.read_bytes(), before)
 #|         self.assertEqual(self.run_ctx("slim", self.entry, "--undo")[0], 1)
 #|
+#|     def cut(self, block, above, below="\n終わり\n", argv=("--apply",)):
+#|         """above（リンク）と block（外す記録）の入口を作って slim する。(終わりの値, 画面, 前, 後)"""
+#|         self.record("r1.json", block)
+#|         self.put(self.entry, "# project-a\n\n" + above + "\n\n" + block + below)
+#|         before = self.entry.read_bytes()
+#|         rc, out = self.run_ctx("slim", self.entry, *argv)
+#|         return rc, out, before.decode("utf-8"), self.entry.read_bytes().decode("utf-8")
+#|
+#|     def test_link_targets_inside_removed_records_stay(self):
+#|         body = "\n\n- 決まった事を長く書いた一行目です\n- 二行目も同じくらい長く書いておきます\n"
+#|         for name, block, link in (
+#|                 ("a の id", '<a id="ops-20301110"></a>\n## 打合せ' + body, "#ops-20301110"),
+#|                 ("a の name", "<a name='ops-20301110'></a>\n## 打合せ" + body, "#ops-20301110"),
+#|                 ("引用符なし", "<a id=ops-20301110></a>\n## 打合せ" + body, "#ops-20301110"),
+#|                 ("ほかのタグ", '<h2 class="x" id="ops-20301110">打合せ</h2>' + body, "#ops-20301110"),
+#|                 ("字を囲む", '<a id="ops-20301110">打合せ</a>' + body, "00_overview.md#ops-20301110"),
+#|                 ("名前を付けた見出し", "## 打合せ {#ops-20301110}" + body, "#ops-20301110"),
+#|                 ("見出し", "## 2030-11-10 打合せ（1回目）" + body, "#2030-11-10-打合せ1回目"),
+#|                 ("見出しを%で書いた物", "## 打合せ A" + body, "#%E6%89%93%E5%90%88%E3%81%9B-a"),
+#|                 ("丸数字の見出し", "## ① 決まった事" + body, "#-決まった事"),
+#|                 ("リンクの入った見出し", "## [打合せ](x.md) 記録" + body, "#打合せ-記録"),
+#|                 ("下線の見出し", "打合せ\n------" + body, "#打合せ"),
+#|                 ("遠回りの書き方", "## 打合せ" + body, "../project-a/00_overview.md#打合せ"),
+#|                 ("根から書いた物", "## 打合せ" + body, "/se_work/projects/project-a/00_overview.md#打合せ")):
+#|             with self.subTest(name):
+#|                 rc, out, before, text = self.cut(block, "- [経緯](%s)" % link)
+#|                 self.assertEqual(rc, 0, out)
+#|                 self.assertNotIn("二行目も同じくらい", text)
+#|                 goal = unquote(link.split("#")[1])
+#|                 row = [x for x in text.splitlines() if '<a id="%s"></a>' % goal in x]
+#|                 self.assertEqual(len(row), 1, text)
+#|                 self.assertIn("r1.json", row[0])                    # 行き先の行から、記録のファイルへ行ける
+#|                 self.assertEqual(self.run_ctx("slim", self.entry, "--undo")[0], 0)
+#|                 self.assertEqual(self.entry.read_bytes().decode("utf-8"), before)
+#|
+#|     def test_slim_stops_when_a_link_would_change_its_target(self):
+#|         for below, link in (("\n## 打合せ\n\n残る方\n", "#打合せ-1"),               # 1つ目が消えると -1 が無くなる
+#|                             ("\n## 打合せ\n\n残る方\n\n## 打合せ\n\n3つ目\n", "#打合せ-1")):    # 同じ名前で、別の見出しを指す
+#|             for argv in ((), ("--apply",)):
+#|                 rc, out, before, text = self.cut("## 打合せ\n\n- 決まった事を長く書いた一行目です\n- 二行目も同じくらい長く書いておきます\n",
+#|                                                  "- [2つ目](%s)" % link, below, argv)
+#|                 self.assertEqual(rc, 1, out)
+#|                 self.assertIn("外さない。リンクの行き先が変わる: #打合せ-1", out)
+#|                 self.assertEqual(text, before)
+#|
+#|     def test_slim_stops_when_it_cannot_tell(self):
+#|         body = "\n- 決まった事を長く書いた一行目です\n- 二行目も同じくらい長く書いておきます\n"
+#|         for block, above, why in (
+#|                 ("## 打合せ" + body, "- [無い](#nowhere)", "行き先を確かめられないリンクがある（先に、リンクか行き先を直す）: #nowhere"),
+#|                 ('<a\nid="ops1"></a>' + body, "- [決](#ops1)", "行き先を確かめられないリンクがある（先に、リンクか行き先を直す）: #ops1"),
+#|                 ("## 打合せ" + body + "[t]: history.md#x\n", "- [決定の表][t]", "残る文が使うリンクの定義が、外す記録の中にある: [t]")):
+#|             for argv in ((), ("--apply",)):
+#|                 rc, out, before, text = self.cut(block, above, argv=argv)
+#|                 self.assertEqual((rc, text), (1, before), out)
+#|                 self.assertIn("外さない。" + why, out)
+#|
+#|     def test_slim_keeps_targets_of_links_from_other_files(self):
+#|         self.put(self.entry.with_name("history.md"), "- [入口の打合せ](00_overview.md#打合せ)\n- [自分の中](#どこか)\n")
+#|         self.put(self.root / "se_work/projects/project-b/memo/x.md", "- [隣](<../../project-a/00_overview.md#分担>)\n")
+#|         rc, out, _, text = self.cut("## 打合せ\n\n- 決まった事を長く書いた一行目です\n\n## 分担\n\n- 二行目も同じくらい長く書いておきます\n", "- 上")
+#|         self.assertEqual(rc, 0, out)
+#|         self.assertIn('  - <a id="打合せ"></a><a id="分担"></a>', text)
+#|
+#|     def test_ids_that_differ_only_in_case_both_stay(self):
+#|         rc, out, _, text = self.cut('<a id="Ops"></a>\n<a id="ops"></a>\n' + self.BLOCK, "- [上](#Ops)")
+#|         self.assertEqual(rc, 0, out)
+#|         self.assertIn('<a id="Ops"></a><a id="ops"></a>', text)
+#|
+#|     def history(self, text, newline="\n"):
+#|         self.put(self.entry, "# project-a\n\n- [経緯](history.md)\n")
+#|         self.put(self.entry.with_name("history.md"), text, newline)
+#|
+#|     def test_history_moved_out_of_entry_is_found_with_its_own_date(self):
+#|         self.history("# 経緯\n\n前置き\n\n## 2029-11-10 打合せ\n\n### 決まった事\n\n- 夜間の再送は三回まで（期限 2029-12-01）\n\n"
+#|                      "## 分担\n\n- 2029/9/3 に、片付け当番を決めた\n\n## 日付の無い節\n\n```\n# 印\n```\n- 青い札を使う\n", "\r\n")
+#|         for word, day, no in (("夜間の再送", "2029-11-10", 9), ("片付け当番", "2029-09-03", 13), ("青い札", "日付なし", 20)):
+#|             rc, out = self.run_ctx("find", word)
+#|             self.assertEqual(rc, 0)
+#|             self.assertRegex(out, r"%s 経緯 \S*history\.md:%d\n" % (day, no))
+#|         self.assertNotIn("夜間の再送", self.run_ctx("find", "夜間の再送", "--days", "7")[1])      # 移した日を、出来事の日にしない
+#|         out = self.run_ctx("project", "project-a")[1]
+#|         self.assertRegex(out, r"昔の経緯: \S*project-a/history\.md")
+#|         self.assertNotIn("夜間の再送", out)
+#|
+#|     def test_history_date_is_not_taken_from_settings_or_parent_text(self):
+#|         self.history("---\nstatus: active\nupdated: 2030-01-03\n---\n# 経緯\n\n2030-01-02 に入口から移した。\n\n## 分担\n\n"
+#|                      "- 2029-09-03 に、片付け当番を決めた\n\n## 色\n\n- 青い札を使う\n", "\r\n")
+#|         self.assertRegex(self.run_ctx("find", "片付け当番")[1], r"2029-09-03 経緯 \S*history\.md:11\n")
+#|         self.assertRegex(self.run_ctx("find", "青い札")[1], r"日付なし 経緯 \S*history\.md:15\n")
+#|         for word in ("片付け当番", "青い札"):
+#|             self.assertNotIn(word + "を", self.run_ctx("find", word, "--days", "7")[1])
+#|
+#|     def test_history_is_hidden_only_when_the_record_says_the_same(self):
+#|         same = "## 再送\n\n- 夜間の再送のやり方は、朝会で長く話し合って、この形に落ち着いた\n- 上限は 3"
+#|         self.record("r5.json", same + "0 回に変えた。前の決まりは使わない\n")            # 途中まで同じ、別の決まり
+#|         self.history("# 経緯\n\n" + same + "\n")
+#|         self.assertRegex(self.run_ctx("find", "上限は 3")[1], r"history\.md:6\n")
+#|         self.record("r6.json", same + "\n- 後から足した行\n")                              # 節の文を全部ふくむ記録
+#|         out = self.run_ctx("find", "落ち着いた", "--project", "project-a")[1]
+#|         self.assertIn("r6.json", out)
+#|         self.assertNotIn("history.md", out)
+#|         self.record("r7.json", "## 札\n\n- 青い札\n")                                     # 短い文は隠さない
+#|         self.history("# 経緯\n\n## 札\n\n- 青い札\n")
+#|         self.assertIn("history.md", self.run_ctx("find", "青い札", "--project", "project-a")[1])
+#|
+#|     def test_many_marks_in_one_line_are_fast(self):
+#|         begin = time.monotonic()
+#|         self.assertEqual(self.ctx.bare("<!-- a -->" * 3000 + "文\n" + "<!-- a -->" * 3000 + "\n"), "<!-- a -->" * 3000 + "文")
+#|         self.assertLess(time.monotonic() - begin, 2)
+#|
+#|     def test_record_moved_to_history_is_listed_once_and_stays_linked(self):
+#|         self.record("r8.json", "<!-- 記録 始まり -->\r\n## 2029-12-20 集まり\r\n\r\n- 名前がどこにも書いていない、長めの記録の本文をここに置く\r\n<!-- 記録 終わり -->\r\n")
+#|         self.assertNotIn("r8.json", self.run_ctx("project", "project-a")[1])
+#|         self.history("# 経緯\n\n<!-- 記録 始まり -->\n## 2029-12-20 集まり\n\n- 名前がどこにも書いていない、長めの記録の本文をここに置く\n"
+#|                      "<!-- 記録 終わり -->\n\n<!-- 次の記録 始まり -->\n<a id=\"b\"></a>\n## 別\n\n- 長めの記録の本文\n")
+#|         self.assertIn("r8.json", self.run_ctx("project", "project-a")[1])
+#|         out = self.run_ctx("find", "名前がどこにも書いていない")[1]
+#|         self.assertIn("r8.json", out)
+#|         self.assertNotIn("history.md", out)
+#|
 #|     def test_removed_records_are_all_listed_in_project(self):
 #|         blocks = ["## 記録その%02d\n\n" % i + "中に案件の名前が無い長い本文です。" * 4 for i in range(12)]
 #|         for i, block in enumerate(blocks):
@@ -2811,7 +3055,7 @@ if __name__ == "__main__":
 #| # 始まりの前後20分で、一番近い会議1件にだけ名前が付く。# で始まる行は読まない。
 #| # 例（頭の # を外して、本物の曜日と時刻に直す）:
 #| # 火金 15:00 朝会
-#=FILE file .github/skills/assistworker-work-types/SKILL.md f178ef02558188e300e80dd8c5b663d190f0581942afd3622a808fca61607e2e
+#=FILE file .github/skills/assistworker-work-types/SKILL.md 65f9cbef6dfbe442cb92ef258ceb7c583a81404c13405a0128713252b724488a
 #| ---
 #| name: assistworker-work-types
 #| description: 依頼を受けたら最初に使う。「調べて」「直して」「エラーが出た」「作って」「足して」「見て」「レビューして」「どうする」のどれでも、仕事の型を4つから1つ選び、その型の手順で最後まで進める。重い設計や、2回外れた直しを Sol に渡す線もここにある。
@@ -2878,7 +3122,7 @@ if __name__ == "__main__":
 #|
 #| ## 4. 終わり方
 #| 1. 終わる前に、ゴールの確かめを動かす。落ちたら直して、もう一度動かす。
-#| 2. 案件の入口は、現在地・次の一手・置き場所が変わった時だけ、足さずに書き換える。日付つきの記録は書かない。
+#| 2. 案件の入口は、現在地・次の一手・置き場所が変わった時だけ、足さずに書き換える。日付つきの記録は書かない。昔の経緯は、同じフォルダの `history.md`（足さない。`ctx.py find` で探せる）。
 #| 3. 後で要る決定は `ctx.py note` で貯める。やり直しになった仕事は「何を知っていれば防げたか」を1行足す。同じ失敗が2度目なら、決まりの文を増やさず、テストか検査にする案を出す。
 #| 4. 報告は、結果 → 根拠 → 聞かずに決めた点 → 未確認と残り、の順。
 #|
@@ -2937,11 +3181,11 @@ if __name__ == "__main__":
 #| 5. 仕事の頼み事は、先に `assistworker-work-types` を開いて型を選ぶ。表・キー・分け方のような戻しにくい設計は、自分で決めず、その3節で Sol に渡す。
 #| 6. 「できた」は、動かした結果を見てから言う。動かせない時は「未確認」と書く。
 #| <!-- assistworker-kiban:end -->
-#=FILE block .github/skills/session-context/SKILL.md 8b75115ccc8477145cf04a57e6b9d82fe779ff4597df72e22394947ebb6d6c8c
+#=FILE block .github/skills/session-context/SKILL.md c0313e8813762c9594e6c426e205ed0104798d8b115adbd2d3b3c989ad5fee6d
 #| <!-- assistworker-kiban:start -->
 #| **貯める先は `python tools/context/ctx.py note` に替わった。**
 #| - この下の手順は、前に入れた記録の確認と取消だけに使う。「貯めといて」は `ctx.py note`、「会議を取り込んで」はその会議ファイルの「まとめ」に書く。
-#| - 案件の入口への追記もしない。
+#| - 案件の入口と `history.md` への追記もしない。
 #| - `ctx.py note` は、どの案件でも `--project 案件のフォルダ名` で使う。
 #| <!-- assistworker-kiban:end -->
 #=FILE file .github/hooks/assistworker-context.json 4e1b20686998c033977a094ec790d923ffc7b899767faa133f5efb41f6ef1ac5
@@ -2981,4 +3225,4 @@ if __name__ == "__main__":
 #|     ]
 #|   }
 #| }
-#=END 9 ab5439ab64de189af0d90feeb11da71ebe67fe8c81b4e8d0f2a7c43e65cc22cb
+#=END 9 17457888fce239610b1a707cf9b0b04f5c92a5543eca188c7a42a26e964b54b3
