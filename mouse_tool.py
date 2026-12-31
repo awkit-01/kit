@@ -7,11 +7,12 @@
 何が届くか見る: 窓のボタンを押してから、マウスのボタンを押す。Windows に何として届いたかが窓に出る（割り当ては止まる）。
 割り当て: tools\\mouse\\mouse_map.txt に「戻る = F8」のように書き、窓の「読み直す」を押す。
   「戻る+上 = Ctrl+C」と書くと、戻るを押したままボールを上に動かした時に送る（向きは上・下・左・右）。
-  向きの割り当てがあるボタンを押している間は、カーソルを止める（押してから3秒たてば、押したままでも動き出す）。
+  「ホイール右+上 = Ctrl+C」のように、ホイールを左右に倒しながらボールを動かす書き方もできる。
+  向きの割り当てがあるボタンを押している間（ホイールは倒している間）は、カーソルを止める（3秒たてば、押したままでも動き出す）。
   止めたくなければ「カーソル = 動かす」と書く。
 止める: 窓の「切」を押すか、窓を閉じる。閉じれば全部止まり、マウスは元の動きに戻る。
 
-この道具が見るのは、マウスのボタン（戻る・進む・中ボタン・ホイールの左右）と、戻る・進む・中ボタンを押している間の動きだけ。
+この道具が見るのは、マウスのボタン（戻る・進む・中ボタン・ホイールの左右）と、それを押している間（倒している間）の動きだけ。
 カーソルを動かしたり閉じ込めたりはしない（止めるのは、届いた動きを通さないことだけ）。キー操作は見ない。
 押された内容も動いた位置も、どこにも残さない（失敗の言葉だけを tools\\mouse\\mouse_tool.log に書く）。通信しない。
 """
@@ -59,6 +60,9 @@ WINDOWS = os.name == "nt"
 TITLE = "Mouse mini"
 THIS = os.path.abspath(__file__)
 TILT_GAP_SEC = 0.4              # ホイールを倒したままの間は合図が続けて来る。これより短い間に来た分は、同じ1回とみなす
+# ホイールには「戻した」の合図が無いので、合図が途切れた長さで決める。0.5 は、TILT_GAP_SEC（続けて来る合図の間）より少し長くて
+# 倒したままを2回に数えにくく、合図が1回しか来ない時もボールをひと転がしでき、戻した後にカーソルを待つ長さとしては短い
+TILT_END_SEC = 0.5              # 向きの割り当てがあるホイールは、最後の合図からこの秒数だけ合図が無ければ、戻したとみなす
 MARK = 0x4D6F4D69               # この道具が送ったキーと、送り直したボタンに付ける印（dwExtraInfo）
 # 40 は、ボタンを押す時の手の揺れ（数ピクセル）より十分大きく、ボールをひと転がしで届く長さ。合わなければ mouse_map.txt で変える
 DISTANCE, DISTANCE_MIN, DISTANCE_MAX = 40, 10, 400   # 押してから動いた量が、縦か横にこのピクセル数を超えたら「動かした」とみなす
@@ -130,7 +134,6 @@ BUTTONS = {                     # 中の名前: (窓に出す名前, Windows に
 BUTTON_NAMES = {"戻る": "back", "進む": "forward", "中ボタン": "middle", "中": "middle", "ホイール左": "tilt_left", "ホイール右": "tilt_right",
                 "back": "back", "forward": "forward", "middle": "middle", "xbutton1": "back", "xbutton2": "forward",
                 "wheelleft": "tilt_left", "wheelright": "tilt_right", "tiltleft": "tilt_left", "tiltright": "tilt_right"}
-HOLDABLE = ("back", "forward", "middle")                                    # 押し続けられるボタン（向きを付けられるのはこれだけ）
 CLICKS = {"back": (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 1), "forward": (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 2),
           "middle": (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0)}      # 1回押しの送り直し: (押す, 離す, mouseData)
 DIRS = {"up": "上", "down": "下", "left": "左", "right": "右"}
@@ -156,11 +159,17 @@ MAP_TEMPLATE = """# Mouse mini の割り当て（マウスのボタン → 送�
 #   一緒に押すキー（Ctrl・Shift・Alt・Win）は + でつなぐ（例: Ctrl+Shift+P）
 #   直したら、窓の「読み直す」を押す。書いていないボタンは、ふだんどおり働く
 # ボタンを押したままボールを動かす:
-#   1行に「ボタン+向き = 送るキー」。ボタンは 戻る・進む・中ボタン、向きは 上・下・左・右（up・down・left・right も可）
+#   1行に「ボタン+向き = 送るキー」。ボタンは上の5つのどれでも、向きは 上・下・左・右（up・down・left・right も可）
 #   1回押している間に送るのは1回だけ。動かさずに離すと、そのボタンだけの割り当て（無ければ、ふだんの1回押し）になる
 #   「動かす距離 = 60」で、どれだけ動かしたら効くかを変えられる（10〜400 の整数・書かなければ 40）
 #   向きの行があるボタンを押している間は、カーソルを止める（押してから3秒たつと、押したままでも動き出す）
 #   止めたくない時は「カーソル = 動かす」と書く（書かなければ「カーソル = 止める」と同じ）
+# ホイールを左右に倒しながらボールを動かす（例: ホイール右+上 = Ctrl+C）:
+#   倒してすぐ、または倒したまま、ボールを動かす。1回倒している間に送るのは1回だけ
+#   ホイールには「戻した」の合図が無いので、合図が0.5秒途切れたら戻したとみなす。そのため、向きの行があるホイールは、
+#   単独の割り当て（ホイール右 = …）が0.5秒ほど遅れて送られ、戻した後もカーソルが動き出すまで0.5秒ほどかかる
+#   0.5秒より短い間に続けて倒した分は、まとめて1回とみなす。倒し始めから3秒を過ぎたら、カーソルは動き出し、もう何も送らない
+#   向きの行だけがあって単独の行が無いホイールは、動かさずに倒しても何も起きない（ふだんの横スクロールも止まる）
 # ボールの例（# を外すと効く）:
 #   戻る+上 = Ctrl+C
 #   戻る+下 = Ctrl+V
@@ -202,8 +211,6 @@ def parse_left(left):
         raise ValueError("知らないボタン: " + (left or "（空）"))
     if len(parts) == 1:
         return button
-    if button not in HOLDABLE:
-        raise ValueError("%s には向きを付けられない（付けられるのは 戻る・進む・中ボタン）" % BUTTONS[button][0])
     way = DIR_NAMES.get(parts[1].lower()) if len(parts) == 2 else None
     if not way:
         raise ValueError("知らない向き: %s（上・下・左・右のどれか1つ）" % ("+".join(parts[1:]) or "（空）"))
@@ -298,7 +305,7 @@ def way_of(dx, dy, distance):
 
 
 class Press:
-    """押している途中の1つのボタン。動いた量はここ（メモリの中）だけに置き、離したら消える。"""
+    """押している途中の1つのボタン（倒している途中のホイールも同じ）。動いた量はここ（メモリの中）だけに置き、離したら消える。"""
     __slots__ = ("dx", "dy", "since", "single", "ways", "done")
 
     def __init__(self, since, single, ways):
@@ -307,6 +314,34 @@ class Press:
         self.single = single    # 動かさずに離した時に送るキー（None = 元の1回押しを送り直す）
         self.ways = ways        # {向き: キー}。見るモードで押した物は None
         self.done = False       # この1回押しでは、もう何も送らない
+
+
+class Tilt(Press):
+    """倒している途中のホイール。「離した」の合図が無いので、最後の合図の時刻を持つ。
+    単独のキーは、見張りの糸と送る糸のどちらかが先に気づいた方で送る。2回送らないように、送る前に必ず札（ticket）を取る。"""
+    __slots__ = ("button", "last", "count", "short", "long", "ticket")
+
+    def __init__(self, button, since, single, ways):
+        super().__init__(since, single, ways)
+        self.button, self.last = button, since
+        self.count, self.short, self.long = 1, None, None               # 届いた合図の数と、間隔の最短・最長（秒）。見るモードで出すだけ
+        self.ticket = [1]
+
+    def again(self, now):
+        """倒したままの合図がまた届いた。"""
+        gap = now - self.last
+        self.count += 1
+        self.short = gap if self.short is None else min(self.short, gap)
+        self.long = gap if self.long is None else max(self.long, gap)
+        self.last = now
+
+    def claim(self):
+        """札を取る。取れるのは1回だけ（取り出しは、2つの糸が同時に来ても片方だけが成功する）。捨てる時も、これで札を無くす。"""
+        try:
+            self.ticket.pop()
+            return True
+        except IndexError:
+            return False
 
 
 class Router:
@@ -322,20 +357,29 @@ class Router:
         self.press = {}         # 押している途中のボタン（押した順）。空の間は、動きを見ない
         self.at = (0, 0)        # 今カーソルがある所（押した時の位置から始め、動きを通した時だけ進める）
         self.last_tilt = {}
+        self.tilt = None        # 向きの割り当てがあるホイールの、合図が続いている1回（捨てた後・3秒の後も、途切れるまで残す）。見るモードでも使う
+        self.emit = lambda job: None                                    # 遅れて決まった単独のキーを送る待ち行列（Control が入れる）
+        self.wake = lambda: None                                        # 送る糸を起こして、途切れるまで待たせる（Control が入れる）
 
     def reset(self):
         self.last_tilt = {}     # held は残す（押している間に入れ直しても、離した時を止められるように）
         self.drop()
 
     def drop(self):
-        """押している途中の状態を捨てる（もうキーを送らない）。窓の糸からも呼ぶので、中身を消さずに丸ごと替える。"""
+        """押している途中の状態を捨てる（もうキーを送らない）。窓の糸からも呼ぶので、中身を消さずに丸ごと替える。
+        ホイールは札だけ無くす（tilt は残す。続きの合図で、また倒し始めたと間違えないように）。"""
+        t = self.tilt
         self.press = {}
+        if t:
+            t.claim()
 
     def judge(self, msg, data, flags, extra, now, pt=(0, 0)):
         """(止める, 送る=(ボタン か (ボタン, 向き), キー) か None, 見えた=ボタン か (ボタン, 向き) か None)
         送るキーが None の時は、元のボタンの1回押しを送り直す。"""
         press = self.press
         made = flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) or extra == MARK   # 作られた合図（この道具やほかのソフトが送った物）
+        if self.tilt:
+            self.cut(press, now)
         if press:
             self.expire(press, now)
         if msg == WM_MOUSEMOVE:
@@ -344,6 +388,10 @@ class Router:
         if not button:
             return False, None, None
         live = self.active and not self.look
+        if phase == "tilt" and not made:
+            out = self.tilted(press, button, now, pt, live)
+            if out:
+                return out
         if phase == "up":
             if made:
                 return False, None, None
@@ -384,7 +432,76 @@ class Router:
         時刻を引けない（None など）時は例外になり、呼び返しの側で全部を捨てて通す。"""
         old = [b for b, p in press.items() if not 0 <= now - p.since <= HOLD_SEC]
         for b in old:
-            press.pop(b, None)                                          # 窓の糸が丸ごと替えた後でも、替わった先は触らない
+            p = press.pop(b, None)                                      # 窓の糸が丸ごと替えた後でも、替わった先は触らない
+            if isinstance(p, Tilt):
+                p.claim()
+
+    def tilted(self, press, button, now, pt, live):
+        """手でホイールを倒した合図。向きの割り当てが無く、見るモードでもない時は None（いつもの単独の判定へ）。"""
+        t = self.tilt
+        if t and t.button != button:                                    # 反対へ倒した。前の分は送らずに捨てる
+            t.claim()
+            press.pop(t.button, None)
+            t = self.tilt = None
+        if t:
+            t.again(now)
+        mapping = self.mapping
+        if live:
+            ways = {w: mapping[button, w][0] for w in DIRS if (button, w) in mapping}
+            if not ways and not (t and t.ways is not None and button in mapping):   # 後ろの条件: 倒している間の読み直しで向きの行が消えた時も、途切れるまで送らない
+                return None
+            if not t:
+                self.begin(press, Tilt(button, now, mapping[button][0] if button in mapping else None, ways), pt)
+            return True, None, None
+        if not (self.active and self.look):
+            return None
+        if not t:
+            self.begin(press, Tilt(button, now, None, None), pt)        # 見るモード: 通したまま、合図の数と動きだけ見る
+        return False, None, button
+
+    def begin(self, press, t, pt):
+        self.shift(press, pt)
+        press.pop(t.button, None)
+        press[t.button] = self.tilt = t
+        if t.single:
+            self.wake()
+
+    def cut(self, press, now):
+        """倒した合図が途切れていたら、終わりにする。動かしていなければ単独のキーを送る（送る糸が先に送っていれば、何もしない）。"""
+        t = self.tilt
+        if 0 <= now - t.last <= TILT_END_SEC:
+            return
+        self.tilt = None
+        if press.get(t.button) is t:
+            press.pop(t.button, None)
+        job = self.single(t, now)
+        if job:
+            self.emit(job)
+
+    def single(self, t, now):
+        """終わった1回の、単独のキー。送る物が無い・もう送った・捨てた・3秒を過ぎた・時刻がおかしい時は None。"""
+        if not t.claim() or not t.single or not self.active or self.look:
+            return None
+        if not (now - t.last > TILT_END_SEC and now - t.since <= HOLD_SEC):
+            return None
+        return t.button, t.single
+
+    def wait(self, clock):
+        """送る糸が、次に late を見るまで待つ秒数。待つ物が無ければ None。"""
+        t = self.tilt
+        if not t or not t.single or not t.ticket:
+            return None
+        last = t.last                                                   # 時計より先に読む（後から読むと、間に届いた合図で差が負になる）
+        return min(TILT_END_SEC, max(0.005, last + TILT_END_SEC + 0.005 - clock()))
+
+    def late(self, clock):
+        """送る糸から呼ぶ。マウスの合図が何も来なくても、途切れていれば単独のキーを返す。press と tilt は見張りの糸の物なので触らない。"""
+        t = self.tilt
+        if not t or not t.ticket:
+            return None
+        last = t.last
+        now = clock()
+        return None if 0 <= now - last <= TILT_END_SEC else self.single(t, now)
 
     def shift(self, press, pt):
         """ボタンを押した時の位置を「今カーソルがある所」にする。先に押しているボタンがあれば、その差も動いた量に足す
@@ -417,12 +534,15 @@ class Router:
         way = way_of(p.dx, p.dy, self.distance)
         if not way:
             return hold, None, None
+        won = True
         for q in press.values():
             q.done = True                                               # 1回の動きで送るのは1回だけ。割り当ての無い向きでも使い終わり
+            if isinstance(q, Tilt) and not q.claim() and q is p:
+                won = False                                             # 送る糸が先に単独のキーを送った・窓の側が捨てた
         if p.ways is None:
             return hold, None, ((button, way) if self.look and self.active else None)
         keys = p.ways.get(way)
-        return hold, (((button, way), keys) if keys and self.active and not self.look else None), None
+        return hold, (((button, way), keys) if keys and won and self.active and not self.look else None), None
 
 
 class Watch:
@@ -444,11 +564,14 @@ class Watch:
         try:
             if code >= 0 and (wparam != WM_MOUSEMOVE or self.router.press):   # 押している途中でなければ、動きは何も見ずに通す
                 data, flags, extra = self.api.read(lparam)
-                pt = self.api.point(lparam) if wparam in (WM_MOUSEMOVE, WM_XBUTTONDOWN, WM_MBUTTONDOWN) else (0, 0)
+                pt = self.api.point(lparam) if wparam in (WM_MOUSEMOVE, WM_XBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEHWHEEL) else (0, 0)
                 block, fire, seen = self.router.judge(wparam, data, flags, extra, self.clock(), pt)
                 if fire:
                     self.fire(fire)
-                if seen:
+                if seen and wparam == WM_MOUSEHWHEEL:
+                    t = self.router.tilt
+                    self.seen((seen, wparam, t.count, t.short, t.long))
+                elif seen:
                     self.seen((seen, wparam))
                 if block:
                     return 1
@@ -526,6 +649,9 @@ class Watch:
         return bool(self.thread and self.thread.is_alive() and self.handle)
 
 
+WAKE = ("wake", None)           # 送る糸を起こすだけの合図（送る物は無い）
+
+
 class Control:
     """入／切・見るモード・割り当ての読み直し・キーを送る糸。窓（tkinter）からも試しからも同じ物を使う。"""
 
@@ -537,15 +663,35 @@ class Control:
         self.mapping, self.distance, self.freeze, self.errors = {}, DISTANCE, True, []
         self.jobs = queue.Queue()
         self.watch = Watch(api, self.router, self.jobs.put_nowait, lambda s: self.notes.put_nowait(("seen", s)))
+        self.router.emit, self.router.wake = self.jobs.put_nowait, lambda: self.jobs.put_nowait(WAKE)
         self.sender = threading.Thread(target=self._send_loop, name="mouse-send", daemon=True)
         self.sender.start()
         self.closed = False
 
+    def _next_job(self):
+        """次に送る物。ホイールを倒している間だけ、途切れるのを待ちながら見る（待つのはこの糸だけ。見張りの糸は待たせない）。"""
+        try:
+            wait = self.router.wait(self.watch.clock)
+        except Exception:                                               # 時計が使えない。遅れて送る物は捨てる
+            self.router.drop()
+            wait = None
+        try:
+            return self.jobs.get(timeout=wait)
+        except queue.Empty:
+            pass
+        try:
+            return self.router.late(self.watch.clock) or WAKE
+        except Exception:
+            self.router.drop()
+            return WAKE
+
     def _send_loop(self):
         while True:
-            job = self.jobs.get()
+            job = self._next_job()
             if job is None:
                 return
+            if job is WAKE:
+                continue
             button, keys = job
             try:
                 ok = self.api.send(keys) if keys else self.api.click(button)   # キーが無いのは、1回押しの送り直し
@@ -839,13 +985,14 @@ def never_active(widget_id):
 
 LOOK_HELP = ("マウスのボタンを1つずつ押してください。届いた物がここに出ます。\n"
              "押しても何も出ないボタンは、Windows まで届いていません（マウスの本体の中だけで働くボタン）。"
-             "そのボタンには割り当てられません。\n戻る・進む・中ボタンは、押したままボールを動かすと「戻る+上」のように向きも出ます。\n見ている間は割り当てを止めています。ボタンはふだんどおり働きます。")
+             "そのボタンには割り当てられません。\n押したまま（ホイールは倒したまま）ボールを動かすと、「戻る+上」「ホイール右+上」のように向きも出ます。\n"
+             "ホイールを左右に倒すと、倒している間に合図が何回来たかと、合図の間隔も出ます。\n見ている間は割り当てを止めています。ボタンはふだんどおり働きます。")
 
 
 class App:
     def __init__(self, place, tk, control):
         self.place, self.tk, self.c = place, tk, control
-        self.seen, self.notice = [], ""
+        self.seen, self.notice, self.tilt_line = [], "", None
         r = self.root = tk.Tk()
         r.title(TITLE)
         r.report_callback_exception = self.oops
@@ -885,6 +1032,21 @@ class App:
         self.notice = why or ""
         if why:
             write_log(self.place, why)
+
+    def add_seen(self, stamp, button, *tilt):
+        """見るモードの1行。tilt = (合図の種類, 回数, 最短, 最長)。ホイールを倒したままの続きの合図は、行を増やさず数を書き直す。"""
+        line = "%s  %s が届きました%s" % (stamp, name_of(button), "（%s）" % BUTTONS[button][1] if button in BUTTONS else "")
+        if len(tilt) == 4:
+            _, count, short, long = tilt
+            line += " 合図 %d 回" % count
+            if count > 1:
+                line += "・間隔 %d〜%d ミリ秒" % (round(short * 1000), round(long * 1000))
+                if self.tilt_line in self.seen:
+                    at = len(self.seen) - 1 - self.seen[::-1].index(self.tilt_line)
+                    self.seen[at] = self.tilt_line = line
+                    return
+            self.tilt_line = line
+        self.seen = (self.seen + [line])[-6:]
 
     def draw(self):
         c = self.c
@@ -927,10 +1089,7 @@ class App:
                 kind, value = self.c.notes.get_nowait()
                 stamp = time.strftime("%H:%M:%S")
                 if kind == "seen":
-                    button, msg = value
-                    self.seen.append("%s  %s が届きました%s" % (
-                        stamp, name_of(button), "（%s）" % BUTTONS[button][1] if button in BUTTONS else ""))
-                    self.seen = self.seen[-6:]
+                    self.add_seen(stamp, *value)
                 elif kind == "sent":
                     button, keys, ok = value
                     self.last.config(text="最後に効いた割り当て: %s → %s（%s）%s" % (
@@ -1147,7 +1306,7 @@ def dry_run():
     def ball():
         r = Router()
         r.active = True
-        r.mapping, r.distance, e = parse_all("戻る = F8\n戻る+上 = Ctrl+C\n進む＋右 = F9\n動かす距離 = 60\nホイール左+上 = F7\n")
+        r.mapping, r.distance, e = parse_all("戻る = F8\n戻る+上 = Ctrl+C\n進む＋右 = F9\n動かす距離 = 60\n戻る+斜め = F7\n")
         assert r.distance == 60 and [n for n, _ in e] == [5], (r.distance, e)
         assert r.judge(WM_XBUTTONDOWN, 1 << 16, 0, 0, 0, (500, 500)) == (True, None, None)
         assert r.judge(WM_MOUSEMOVE, 0, 0, 0, 0, (500, 470)) == (True, None, None)      # 止める。届く位置は止まった所＋今回の動き
@@ -1178,6 +1337,29 @@ def dry_run():
         assert r.judge(WM_MOUSEMOVE, 0, 0, 0, 30.0, (500, 400)) == (False, (("back", "up"), (0x11, 0x43)), None)
         return "止めるのは押してから%g秒まで・その後は通してキーも送らない・中ボタン=F8では止めない・「カーソル = 動かす」で止めない" % HOLD_SEC
     check("カーソルを止める長さ", hold_limit)
+
+    def tilting():
+        right, up = 120 << 16, (("tilt_right", "up"), (0x11, 0x43))
+        r, late = Router(), []
+        r.active, r.emit = True, late.append
+        r.mapping, _, _, e = parse_full("ホイール右 = Ctrl+Tab\nホイール右+上 = Ctrl+C\nホイール左 = F9\n")
+        assert not e, e
+        assert r.judge(WM_MOUSEHWHEEL, right, 0, 0, 10.0, (500, 500)) == (True, None, None)     # 合図は1回だけ
+        assert r.judge(WM_MOUSEMOVE, 0, 0, 0, 10.3, (500, 459)) == (True, up, None)
+        assert r.judge(WM_MOUSEMOVE, 0, 0, 0, 10.6, (500, 459)) == (False, None, None) and not late
+        r.judge(WM_MOUSEHWHEEL, right, 0, 0, 20.0, (500, 500))
+        assert r.late(lambda: 20.4) is None and r.late(lambda: 20.6) == ("tilt_right", (0x11, 0x09))
+        assert r.late(lambda: 20.7) is None
+        now = 30.0
+        while now < 36:                                                 # 倒しっぱなし。止まるのは3秒まで
+            assert r.judge(WM_MOUSEHWHEEL, right, 0, 0, now, (500, 500)) == (True, None, None)
+            assert r.judge(WM_MOUSEMOVE, 0, 0, 0, now, (500, 500)) == (now <= 30.0 + HOLD_SEC, None, None)
+            now += 0.125
+        assert r.judge(WM_MOUSEHWHEEL, -120 << 16 & 0xFFFFFFFF, 0, 0, now, (0, 0)) == (True, ("tilt_left", (0x78,)), None)
+        assert not late, late
+        return "ホイール右+上=合図が1回でもCtrl+C・動かさず戻す=%g秒後に1回だけCtrl+Tab・倒しっぱなしでも止めるのは%g秒まで・向きの無いホイール左=すぐ送る" % (
+            TILT_END_SEC, HOLD_SEC)
+    check("ホイールを倒しながらボールを動かす判定", tilting)
 
     def watching():
         api = ShamApi()
@@ -1247,4 +1429,4 @@ if __name__ == "__main__":
         if stream:
             stream.flush()
     os._exit(code or 0)
-# sha256: 44311a9c2d8584628fdb51ee85b21cc149c63bc48ae32184c88b18c3c83d6008
+# sha256: 173caa804e385b6d4349548c9272608fd7ac3512c21035f2fac7f07a5964c799

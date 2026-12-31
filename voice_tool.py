@@ -32,7 +32,7 @@ import threading
 import traceback
 import unicodedata
 
-# 使う認識モデル（small / turbo / reazon）。試しの結果を見て、ここを1か所直せば変わる。
+# 使う認識モデル（small / turbo / reazon。「話す」だけは haas も選べる＝haas_tool.py で入れて --on で替える）。試しの結果を見て、ここを1か所直せば変わる。
 # 直さずに試す時は tools\voice\settings.json に {"talk": "small", "meet": "turbo"} のように書く。
 DEFAULTS = {"talk": "reazon", "meet": "reazon", "threads": 0,     # threads 0 = 試しで速かった数を使う
             "live": True, "live_sec": 1.5,                      # 話している間の途中の文字（出すか・何秒ごとか）
@@ -581,6 +581,9 @@ class ReazonEngine:
 
 def load_engine(name, models, threads):
     """models はフォルダの場所。通信はしない（フォルダの中のファイルだけを読む）。"""
+    if name == "haas":                                      # 隣に置いた haas_tool.py（無ければ ImportError＝呼ぶ側が reazon にする）
+        from haas_tool import HaasEngine
+        return HaasEngine(os.path.join(models, name), threads)
     return (ReazonEngine if name == "reazon" else WhisperEngine)(os.path.join(models, name), threads)
 
 
@@ -636,7 +639,7 @@ def dictate(samples, engine, words=(), pairs=(), memo=None, cut=None):
         return None
     raw = ""
     # 1文ずつの部品には、短い間（0.3秒）でも切り、短い返事（はい）も拾って渡す
-    for x, y in [(0.0, sec)] if engine.joins else speech_regions(samples, 300, 50):
+    for x, y in [(0.0, sec)] if engine.joins else speech_regions(samples, getattr(engine, "silence", 300), 50):
         text = ""
         for a, b in split_quiet(samples, x, y):
             if cut and cut():
@@ -801,7 +804,8 @@ WORK_WAIT_SEC = 240             # 止めてから、文が届くのをこれだ�
 SHUT_WAIT_SEC = 5               # 止めた後のマイクの片づけが、文を送った後もこれだけ終わらなければ、話す係を作り直す
 MODEL_FILES = {                 # 認識モデルの中で、いちばん大きいファイルとその大きさ
     "small": ("model.bin", 483546902), "turbo": ("model.bin", 1617884929),
-    "reazon": ("encoder-epoch-99-avg-1.int8.onnx", 154670139)}
+    "reazon": ("encoder-epoch-99-avg-1.int8.onnx", 154670139),
+    "haas": ("encoder_weights.bin", 655100928)}
 
 TERMS_TEMPLATE = """# 用語メモ（声を文字にする時の、手がかりと直しに使う）
 # 書き方:
@@ -946,6 +950,8 @@ def settings(place):
     for k in ("talk", "meet"):
         if s[k] not in MODEL_FILES:
             s[k] = DEFAULTS[k]
+    if s["meet"] == "haas":         # 会議には使わない（試していない）
+        s["meet"] = DEFAULTS["meet"]
     for k in ("live", "band"):
         if not isinstance(s[k], bool):
             s[k] = DEFAULTS[k]
@@ -977,9 +983,74 @@ def has_model(place, name):
 def ready_engine(place, name, threads):
     """認識モデルを読み込む。場所は相対で渡す（日本語の入った道でも読めるように、今いる所を tools\\voice にしておく）。"""
     if not has_model(place, name):
-        raise OSError("認識モデル %s が無い。voice_check.py をもう一度動かすと入る" % name)
+        raise OSError("認識モデル %s が無い。%s をもう一度動かすと入る" % (name, "haas_tool.py" if name == "haas" else "voice_check.py"))
     os.chdir(place.base)
     return load_engine(name, "models", threads)
+
+
+class SafeEngine:
+    """「話す」用の Haas。失敗した時は、その場で reazon に替えて同じ声をやり直し、窓を開き直すまで reazon のまま。
+    声があるのに文が空の時は、その区切りだけ reazon で読み直す（短い返事が消えないように）。"""
+
+    def __init__(self, engine, spare, note):
+        self.engine, self.load, self.note, self.other = engine, spare, note, None
+        self.joins, self.silence, self.name = False, engine.silence, "haas"
+        self.lock = threading.Lock()        # 途中の回と、止めた後の回が同時に来ることがある
+
+    def fit(self, hint):
+        return ""
+
+    def spare(self):
+        with self.lock:
+            if self.other is None:
+                self.other = self.load()
+            return self.other
+
+    def again(self, samples):
+        """reazon で読む。Haas より細かく切って渡す（間をはさんだ2文を1回で渡すと、片方が消えることがあるため）。"""
+        other, total = self.spare(), len(samples) / RATE
+        parts = [samples[int(a * RATE):int(b * RATE)] for a, b in speech_regions(samples, 300, 50)] or [samples]
+        return [(0.0, total, "".join(t for p in parts for _, _, t in other.run(p)))]
+
+    def run(self, samples, hint="", words=False):
+        engine = self.engine
+        if engine is not None:
+            try:
+                got = engine.run(samples, hint, words)
+                if any(t.strip() for _, _, t in got) or voiced_sec(samples) < MIN_VOICED_SEC:
+                    return got
+            except Exception as e:
+                engine = None
+                with self.lock:
+                    if self.engine is not None:
+                        self.note("話す係: Haas で文字にできないので reazon に替える（%s）" % error_text(e))
+                        self.engine, self.name, self.silence = None, "reazon", 300      # 先に手放す（メモリが足りない時のため）
+        return self.again(samples)
+
+
+def talk_engine(place, s, safe=False):
+    """「話す」の認識の部品。Haas が使えない時は、わけを記録に残して reazon にする。safe: Haas を使わない（前の回が落ちた時）。"""
+    import numpy as np
+
+    def reazon():
+        return ready_engine(place, "reazon", s["threads"])
+
+    def note(text):
+        write_log(place, text)
+    if s["talk"] != "haas":
+        return ready_engine(place, s["talk"], s["threads"])
+    if safe:
+        note("話す係: 前の回が途中で終わったので、Haas を使わず reazon にする")
+        return reazon()
+    try:
+        n = (read_json(os.path.join(place.base, "haas.json"), {}) or {}).get("threads")
+        engine = ready_engine(place, "haas", n if isinstance(n, int) and 0 < n <= 64 else s["threads"])
+        speech_regions(np.zeros(RATE, np.int16))            # 声の見分けを先に読み込む（最初の1回を待たせない）
+        engine.run(np.zeros(RATE, np.int16))
+        return SafeEngine(engine, reazon, note)
+    except Exception as e:
+        note("話す係: Haas が使えないので reazon にする（%s）" % error_text(e))
+        return reazon()
 
 
 def error_text(e):
@@ -1383,17 +1454,17 @@ class Live:
         return Memo(known)
 
 
-def talk_main(place):
+def talk_main(place, safe=False):
     """話す係。認識モデルを読み込んだまま待ち、start で録り、stop で文にして返す。録っている間は、途中の文字も送る。"""
     import numpy as np
     import pyaudiowpatch
     s = settings(place)
     orders = queue.Queue()
-    engine = ready_engine(place, s["talk"], s["threads"])
+    engine = talk_engine(place, s, safe)
     engine.run(np.zeros(RATE, np.int16))            # 1回目は遅いので、先にならしておく
     watch_input(orders.put, lambda: orders.put("quit"))
     live_on = s["live"] and not engine.joins        # まとめて渡す部品（small・turbo）は、途中の回が終わるまで次の呼び出しを待たせるので出さない
-    send(dict(event="ready", model=s["talk"], live=live_on))
+    send(dict(event="ready", model=getattr(engine, "name", s["talk"] if s["talk"] != "haas" else "reazon"), want=s["talk"], live=live_on))
     while True:
         order = orders.get()
         if order == "quit":
@@ -1450,6 +1521,8 @@ def talk_main(place):
             text = dictate(samples, engine, *read_terms(place), memo=memo)
             done = dict(event="text", text=re.sub(r"\s*\n\s*", " ", text), sec=round(len(samples) / RATE, 1),
                         took=round(time.monotonic() - begin, 1), why=why)
+            if s["talk"] == "haas":
+                done.update(want="haas", model=getattr(engine, "name", "reazon"))
             if live:                                    # 先に文字にしてあった音の割合（途中の文字を出さない時は送らない＝前と同じ合図）
                 done["known"] = round(memo.hit / memo.all, 2) if memo and memo.all else 0.0
             send(done)
@@ -1507,7 +1580,7 @@ def file_main(place, path):
         if w.getsampwidth() != 2:
             raise ValueError("16bit の wav だけ読める")
         samples = Resampler(w.getframerate(), w.getnchannels()).feed(w.readframes(w.getnframes()))
-    print(dictate(samples, ready_engine(place, s["talk"], s["threads"]), *read_terms(place)), flush=True)
+    print(dictate(samples, talk_engine(place, s), *read_terms(place)), flush=True)
     return 0
 
 
@@ -2057,6 +2130,8 @@ class App:
         self.events = queue.Queue()
         self.talk = self.work = None
         self.talk_state, self.talk_begin, self.talk_falls = "loading", 0.0, 0
+        self.no_haas = False        # 話す係が途中で終わった（落ちた・固まった）。窓を開き直すまで Haas を使わない
+        self.talk_model = ""        # いま使っている認識の部品
         self.talk_since, self.talk_lost = 0.0, False   # 今の状態になった時刻・使っている途中で係が終わったか
         self.work_falls, self.work_again, self.work_note = 0, False, ""
         self.meeting = None
@@ -2230,7 +2305,7 @@ class App:
         self.set_talk("loading", note)
         self.talk_btn.config(state="disabled", text="話す")
         try:
-            self.talk = self.spawn("talk", ["--talk"])
+            self.talk = self.spawn("talk", ["--talk"] + ["--safe"] * self.no_haas)
         except Exception as e:                      # 部品が無い・作れない。窓は残し、理由を出す
             write_log(self.place, "窓: 話す係を作れない\n" + traceback.format_exc())
             self.set_talk("dead", note)
@@ -2459,7 +2534,8 @@ class App:
         if kind == "ready":
             self.live_on = bool(d.get("live"))
             self.talk_idle("準備ができました。さっきの1回は入っていません。もう一度押してください" if self.talk_lost
-                           else None if time.monotonic() < self.hold else "使えます")      # 結果の言葉を残している間は替えない
+                           else None if time.monotonic() < self.hold else "使えます" + self.model_note(d))    # 結果の言葉を残している間は替えない
+            write_log(self.place, "話す: 使える（部品 %s）" % d.get("model"))
             self.talk_falls, self.talk_lost = 0, False
         elif kind == "open":
             self.talk_level = 0.0
@@ -2513,9 +2589,10 @@ class App:
                 write_log(self.place, "窓: 直前の表示で失敗（%s）" % type(e).__name__)
             write_log(self.place, "話す: %s（%s秒の音・%s秒で文字にした）" % (got, d.get("sec"), d.get("took")))
             self.log_speed(time.monotonic() - began, d.get("known"), arrived)
+            changed = d.get("model") and d["model"] != self.talk_model
             self.talk_idle({"pasted": "入れました（%.1f秒）。読んでから送ってください" % d["took"],
                             "copied": "コピーしました。入れたい所で Ctrl+V を押してください",
-                            "failed": "コピーできませんでした。もう一度話してください"}[got],
+                            "failed": "コピーできませんでした。もう一度話してください"}[got] + (self.model_note(d) if changed else ""),
                            {"copied": "コピーしました（入れたい所で Ctrl+V）", "failed": "できませんでした"}.get(got, ""))
         elif kind == "error":
             write_log(self.place, "話す: できなかった " + d.get("why", ""))
@@ -2528,6 +2605,8 @@ class App:
             if was in ("opening", "recording", "working"):
                 self.log_speed()                        # 使っている途中で終わった回も、どこまで進んだかを1行に残す
             self.show_live()
+            if d.get("code") != 5 and self.wants_haas():      # 5 はマイクの片づけのための作り直し
+                self.no_haas = True
             self.talk_falls += 1
             self.talk_lost = self.talk_lost or was in ("opening", "recording", "working")
             if self.talk_falls >= 3:
@@ -2539,6 +2618,18 @@ class App:
                 if self.talk_state != "dead" and (self.talk_lost or time.monotonic() >= self.hold):
                     self.say("「話す」の係が途中で終わりました。準備ができたら、もう一度押してください" if self.talk_lost
                              else "「話す」をやり直しています…")
+
+    def wants_haas(self):
+        """設定で Haas を選んでいるか。読めない時は、選んでいない事にして先へ進む（窓を止めない）。"""
+        try:
+            return settings(self.place)["talk"] == "haas"
+        except Exception:
+            return False
+
+    def model_note(self, d):
+        """使っている部品を覚え、Haas を選んでいるのに前の部品で動いている時に添える言葉を返す。"""
+        self.talk_model = d.get("model") or ""
+        return "（Haas が動かないので、前の部品です）" if d.get("want") == "haas" != self.talk_model else ""
 
     def talk_idle(self, text, note=""):
         """使える状態に戻す。text が None なら、今出ている言葉をそのまま残す。note は帯に少しだけ出す言葉。"""
@@ -3027,7 +3118,8 @@ def setup_main(root):
     place = Place(os.path.join(root, "tools", "voice"))
     s = settings(place)
     missing = [] if os.path.exists(place.python) else ["部品"]
-    missing += ["認識モデル " + n for n in dict.fromkeys([s["talk"], s["meet"]]) if not has_model(place, n)]
+    need = ["reazon" if n == "haas" else n for n in (s["talk"], s["meet"])]        # Haas が欠けていても、前の部品で動く
+    missing += ["認識モデル " + n for n in dict.fromkeys(need) if not has_model(place, n)]
     if missing:
         print("まだ使えません。足りない物: " + "・".join(missing))
         print("先に voice_check.py を、この作業フォルダの直下で動かしてください: " + root)
@@ -3080,6 +3172,7 @@ def main():
     ap = argparse.ArgumentParser(description="声を文字にする小さな窓")
     ap.add_argument("--file", metavar="音.wav", help="音のファイルを1つ文字にして出す")
     ap.add_argument("--talk", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--safe", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--push", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--work", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--record", choices=("me", "them"), help=argparse.SUPPRESS)
@@ -3099,7 +3192,7 @@ def main():
     if a.push:                                      # 「--push」に、ほかの指定が付いた時（ふだんは上で済む）
         return push_main(place)
     if a.talk:
-        return kid("話す係", lambda: talk_main(place))
+        return kid("話す係", lambda: talk_main(place, a.safe))
     if a.work:
         return kid("文字にする係", lambda: work_main(place))
     if a.record:
@@ -3116,4 +3209,4 @@ if __name__ == "__main__":
         if stream:
             stream.flush()
     os._exit(code or 0)         # 音の部品が閉じる所で固まっても、ここで終わる
-# sha256: eb1874e321b6ac2f5cd5b224808dd329899bebc4692190ef78303a3700d58303
+# sha256: 5f87e8a6ec7b58ecbe33051ad3a679e9f975d2a42eda538854f99338bc40beeb
